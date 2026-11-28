@@ -26,6 +26,13 @@ jobs:
           java-version: "21"
 
       - uses: Swatinem/rust-cache@v2
+
+      
+      - name: Sync FLR SDK index for showcase-mod
+        run: cargo run -p cargo-fabric -- sync --manifest-path examples/showcase-mod/Cargo.toml
+      
+      - name: Run workspace unit, integration, and JVM bytecode tests
+        run: cargo test --workspace
       
       - name: Run workspace unit, integration, and JVM bytecode tests
         run: cargo test --workspace
