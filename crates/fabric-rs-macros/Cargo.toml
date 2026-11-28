@@ -1,0 +1,25 @@
+[package]
+name = "fabric-rs-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/fabric-rs-macros"
+readme = "README.md"
+description = "Procedural macros (#[mod_init], #[mixin], #[subclass], #[access_widener], bind_class!, id!) for FLR v2 Minecraft Fabric mods"
+keywords.workspace = true
+categories = ["game-development", "development-tools::procedural-macro-helpers"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+fabric-rs-core = { version = "0.2.0", path = "../fabric-rs-core" }
+fabric-rs-codegen = { version = "0.2.0", path = "../fabric-rs-codegen" }
+syn.workspace = true
+quote.workspace = true
+proc-macro2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

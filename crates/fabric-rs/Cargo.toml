@@ -1,0 +1,24 @@
+[package]
+name = "fabric-rs-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/fabric-rs-sdk"
+readme = "README.md"
+description = "Universal Rust SDK for writing Minecraft Fabric mods across obfuscated (1.20.x-1.21.x) and unobfuscated (26.x+) versions"
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+name = "fabric_rs"
+
+[dependencies]
+jni.workspace = true
+fabric-rs-core = { version = "0.2.0", path = "../fabric-rs-core" }
+fabric-rs-macros = { version = "0.2.0", path = "../fabric-rs-macros" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+flate2.workspace = true

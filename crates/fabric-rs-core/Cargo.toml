@@ -1,0 +1,18 @@
+[package]
+name = "fabric-rs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/fabric-rs-core"
+readme = "README.md"
+description = "Core metadata, bytecode descriptors, Tiny/Mojmap mapping parsers, and Access Widener utilities for FLR v2"
+keywords.workspace = true
+categories = ["game-development", "development-tools"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+flate2.workspace = true

@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "showcase_mod:block/rust_reactor"
+    }
+  }
+}

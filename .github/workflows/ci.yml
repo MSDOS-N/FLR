@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-docs:
+    name: Workspace Tests, JVM Verify & Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install JDK 21 (for javac / javap / java -Xverify:all)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit, integration, and JVM bytecode tests
+        run: cargo test --workspace
+
+      - name: Check docs build cleanly for docs.rs
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+      - name: Check showcase-mod crate builds
+        run: cargo check -p showcase-mod
+
+      - name: Verify crate tarball manifests
+        run: |
+          cargo package --list --allow-dirty -p fabric-rs-core
+          cargo package --list --allow-dirty -p fabric-rs-codegen
+          cargo package --list --allow-dirty -p fabric-rs-macros
+          cargo package --list --allow-dirty -p fabric-rs-sdk
+          cargo package --list --allow-dirty -p cargo-fabric

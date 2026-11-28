@@ -1,0 +1,28 @@
+[package]
+name = "fabric-rs-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/fabric-rs-codegen"
+readme = "README.md"
+description = "Pure-Rust JVM classfile writer, JAR SDK indexer, Rust binding emitter, and Mixin/Subclass bytecode generator for FLR v2"
+keywords.workspace = true
+categories = ["game-development", "development-tools", "compilers"]
+include = [
+    "Cargo.toml",
+    "README.md",
+    "src/**",
+    "tests/**",
+    "assets/**",
+    "java_src/**",
+]
+
+[dependencies]
+fabric-rs-core = { version = "0.2.0", path = "../fabric-rs-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
+zip.workspace = true

@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fabric-rs-core",
+    "crates/fabric-rs-codegen",
+    "crates/fabric-rs-macros",
+    "crates/fabric-rs",
+    "crates/cargo-fabric",
+    "examples/showcase-mod",
+]
+exclude = ["examples/create-rs-test"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+authors = ["MSDOS_N"]
+repository = "https://github.com/MSDOS-N/FLR"
+keywords = ["minecraft", "fabric", "modding", "jni", "jvm"]
+categories = ["game-development", "api-bindings", "development-tools"]
+
+[workspace.dependencies]
+jni = { version = "0.21.1", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+thiserror = "2.0"
+flate2 = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+object = { version = "0.36", default-features = false, features = ["read_core", "elf", "pe", "macho"] }
+cargo_metadata = "0.19"
+walkdir = "2.5"
+syn = { version = "2.0", features = ["full", "extra-traits"] }
+quote = "1.0"
+proc-macro2 = "1.0"
