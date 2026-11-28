@@ -26,8 +26,6 @@ jobs:
           java-version: "21"
 
       - uses: Swatinem/rust-cache@v2
-      - name: Run fabric sync
-        run: cargo fabric sync
       
       - name: Run workspace unit, integration, and JVM bytecode tests
         run: cargo test --workspace
