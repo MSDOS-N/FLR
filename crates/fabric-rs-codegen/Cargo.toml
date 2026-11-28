@@ -20,7 +20,7 @@ include = [
 ]
 
 [dependencies]
-fabric-rs-core = { version = "0.2.0", path = "../fabric-rs-core" }
+fabric-rs-core = { version = "0.2.1", path = "../fabric-rs-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

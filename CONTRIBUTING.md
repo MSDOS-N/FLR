@@ -36,7 +36,7 @@ Build the CLI and test packaging `examples/showcase-mod`:
 ```bash
 cargo build --release -p cargo-fabric
 ./target/release/cargo-fabric build --release --manifest-path examples/showcase-mod/Cargo.toml
-./target/release/cargo-fabric inspect examples/showcase-mod/target/fabric/showcase_mod-0.2.0.jar
+./target/release/cargo-fabric inspect examples/showcase-mod/target/fabric/showcase_mod-0.2.1.jar
 ```
 
 > **Note:** When testing `showcase-mod` against a local Fabric server or Prism Launcher instance, remember that `Test_server/` and `.fabric/` are gitignored and should never be committed.

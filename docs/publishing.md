@@ -29,7 +29,7 @@ flowchart LR
 ```
 
 1. **`fabric-rs-core`** (no internal path dependencies)
-2. **`fabric-rs-codegen`** (depends on `fabric-rs-core = "0.2.0"`)
+2. **`fabric-rs-codegen`** (depends on `fabric-rs-core`)
 3. **`fabric-rs-macros`** (depends on `fabric-rs-core`, `fabric-rs-codegen`)
 4. **`fabric-rs-sdk`** in `crates/fabric-rs` (depends on `fabric-rs-core`, `fabric-rs-macros`)
 5. **`cargo-fabric`** (depends on `fabric-rs-core`, `fabric-rs-codegen`)
