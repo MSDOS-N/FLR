@@ -1,21 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 
+use fabric_rs_core::compact_mappings::CompactMappings;
 use fabric_rs_core::metadata::{extract_metadata_from_bytes, ExtractedBinaryMetadata};
 use fabric_rs_core::tiny::TinyMappings;
-use flate2::write::ZlibEncoder;
-use flate2::Compression;
 use object::{Object, ObjectSection};
-use serde::Serialize;
-
-pub const MAPPINGS_BIN_MAGIC: &[u8; 8] = b"FLRMAP02";
-
-#[derive(Debug, Clone, Serialize)]
-struct CompactMappingsPayload {
-    class_map: HashMap<String, String>,
-    method_map: HashMap<(String, String, String), String>,
-    field_map: HashMap<(String, String), String>,
-}
 
 /// Extracts `FLRMET02` records from ELF/PE/Mach-O metadata sections (`.flr_meta` / `.flrmeta` / `__flr_meta`),
 /// falling back to a full binary scan if sections were merged.
@@ -177,18 +165,85 @@ pub fn build_tree_shaken_mappings_bin(
         }
     }
 
-    let payload = CompactMappingsPayload {
+    let payload = CompactMappings {
         class_map,
         method_map,
         field_map,
     };
-    let json = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&json).map_err(|e| e.to_string())?;
-    let compressed = encoder.finish().map_err(|e| e.to_string())?;
-
-    let mut out = Vec::with_capacity(MAPPINGS_BIN_MAGIC.len() + compressed.len());
-    out.extend_from_slice(MAPPINGS_BIN_MAGIC);
-    out.extend_from_slice(&compressed);
+    let out = payload.encode_bin()?;
     Ok((retained, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fabric_rs_core::tiny::{ClassMapping, FieldMapping, MethodMapping};
+
+    #[test]
+    fn tree_shakes_and_encodes_1_20_mappings_without_json_key_error() {
+        let tiny = TinyMappings {
+            namespaces: vec!["intermediary".to_string(), "named".to_string()],
+            classes: vec![
+                ClassMapping {
+                    names: vec![
+                        "net/minecraft/class_1792".to_string(),
+                        "net/minecraft/world/item/Item".to_string(),
+                    ],
+                    methods: vec![MethodMapping {
+                        desc: "()Ljava/lang/String;".to_string(),
+                        names: vec!["method_7876".to_string(), "getDescriptionId".to_string()],
+                    }],
+                    fields: vec![FieldMapping {
+                        desc: "I".to_string(),
+                        names: vec!["field_8013".to_string(), "maxStackSize".to_string()],
+                    }],
+                },
+                ClassMapping {
+                    names: vec![
+                        "net/minecraft/class_9999".to_string(),
+                        "net/minecraft/unused/Unused".to_string(),
+                    ],
+                    methods: Vec::new(),
+                    fields: Vec::new(),
+                },
+            ],
+            class_map: HashMap::new(),
+            rev_class_map: HashMap::new(),
+        };
+
+        let meta = ExtractedBinaryMetadata::default();
+        let (retained, bin) =
+            build_tree_shaken_mappings_bin(&tiny, b"", &meta).expect("1.20 packaging must succeed");
+        assert_eq!(retained, 1);
+
+        let decoded = CompactMappings::decode(&bin).expect("runtime decode must succeed");
+        assert_eq!(
+            decoded
+                .class_map
+                .get("net/minecraft/world/item/Item")
+                .map(String::as_str),
+            Some("net/minecraft/class_1792")
+        );
+        assert_eq!(
+            decoded
+                .method_map
+                .get(&(
+                    "net/minecraft/world/item/Item".to_string(),
+                    "getDescriptionId".to_string(),
+                    "()Ljava/lang/String;".to_string(),
+                ))
+                .map(String::as_str),
+            Some("method_7876")
+        );
+        assert_eq!(
+            decoded
+                .field_map
+                .get(&(
+                    "net/minecraft/world/item/Item".to_string(),
+                    "maxStackSize".to_string(),
+                ))
+                .map(String::as_str),
+            Some("field_8013")
+        );
+    }
 }

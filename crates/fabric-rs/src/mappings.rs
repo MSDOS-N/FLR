@@ -3,76 +3,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::{OnceLock, RwLock};
 
+pub use fabric_rs_core::compact_mappings::{CompactMappings, MAPPINGS_BIN_MAGIC};
 use fabric_rs_core::descriptor::remap_descriptor as core_remap_desc;
 use fabric_rs_core::tiny::TinyMappings;
-use flate2::read::ZlibDecoder;
 use jni::objects::{JByteArray, JObject, JString, JValue};
 use jni::JNIEnv;
-
-pub const MAPPINGS_BIN_MAGIC: &[u8; 8] = b"FLRMAP02";
-
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct CompactMappings {
-    pub class_map: HashMap<String, String>,
-    pub method_map: HashMap<(String, String, String), String>,
-    pub field_map: HashMap<(String, String), String>,
-}
-
-impl CompactMappings {
-    pub fn from_tiny(tiny: &TinyMappings) -> Self {
-        let mut class_map = HashMap::new();
-        let mut method_map = HashMap::new();
-        let mut field_map = HashMap::new();
-
-        for cls in &tiny.classes {
-            if cls.names.len() < 2 {
-                continue;
-            }
-            let inter = &cls.names[0];
-            let named = &cls.names[1];
-            class_map.insert(named.clone(), inter.clone());
-            for m in &cls.methods {
-                if m.names.len() >= 2 {
-                    method_map.insert(
-                        (named.clone(), m.names[1].clone(), m.desc.clone()),
-                        m.names[0].clone(),
-                    );
-                    method_map.insert(
-                        (inter.clone(), m.names[1].clone(), m.desc.clone()),
-                        m.names[0].clone(),
-                    );
-                }
-            }
-            for f in &cls.fields {
-                if f.names.len() >= 2 {
-                    field_map.insert((named.clone(), f.names[1].clone()), f.names[0].clone());
-                    field_map.insert((inter.clone(), f.names[1].clone()), f.names[0].clone());
-                }
-            }
-        }
-
-        Self {
-            class_map,
-            method_map,
-            field_map,
-        }
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < MAPPINGS_BIN_MAGIC.len() || &bytes[..8] != MAPPINGS_BIN_MAGIC {
-            return Err("Invalid fabric_rs_mappings.bin magic header".to_string());
-        }
-        let mut decoder = ZlibDecoder::new(&bytes[8..]);
-        let mut json = Vec::new();
-        decoder
-            .read_to_end(&mut json)
-            .map_err(|e| format!("Failed to decompress mappings: {e}"))?;
-        serde_json::from_slice(&json).map_err(|e| format!("Failed to deserialize mappings: {e}"))
-    }
-}
 
 static MAPPINGS: OnceLock<CompactMappings> = OnceLock::new();
 static IS_INTERMEDIARY: OnceLock<bool> = OnceLock::new();

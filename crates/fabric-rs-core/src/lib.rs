@@ -12,6 +12,8 @@
 
 /// Fabric Access Widener (`accessWidener v2`) parser, serializer, and Intermediary remapper.
 pub mod access_widener;
+/// Compact zlib-compressed `FLRMAP02` runtime mapping payloads for obfuscated Minecraft versions.
+pub mod compact_mappings;
 /// JVM type & method descriptor parser and class/descriptor remapping helpers.
 pub mod descriptor;
 /// Compressed `.flridx` SDK class/method/field index schema built from target JARs.
@@ -26,6 +28,7 @@ pub mod mojmap;
 pub mod tiny;
 
 pub use access_widener::{AccessWidener, AccessWidenerEntry, AccessWidenerKind};
+pub use compact_mappings::{CompactMappings, MAPPINGS_BIN_MAGIC};
 pub use descriptor::{remap_descriptor, JvmType, MethodDescriptor};
 pub use index::{ClassEntry, FieldEntry, MethodEntry, SdkIndex, SourceOrigin};
 pub use manifest::{
