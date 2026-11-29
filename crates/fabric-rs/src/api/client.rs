@@ -770,7 +770,10 @@ impl ItemTooltipCallback {
         }
         let closure = void_closure(move |env, args| {
             let mut inner = JvmContext::from_env(unsafe { jni::JNIEnv::from_raw(env.get_raw()) }?);
-            f(&mut inner, &args[0], &args[1], &args[3])
+            // MC 1.20.1-1.20.4 passes `(ItemStack, TooltipFlag, List<Component>)` (3 args),
+            // whereas MC 1.20.6+/26.3+ passes `(ItemStack, Item$TooltipContext, TooltipFlag, List<Component>)` (4 args).
+            let lines_idx = if args.len() >= 4 { 3 } else { 2 };
+            f(&mut inner, &args[0], &args[1], &args[lines_idx])
         });
         register_static_fabric_event(
             &mut ctx.env,

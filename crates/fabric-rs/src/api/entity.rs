@@ -136,51 +136,59 @@ impl<'local> Player<'local> {
         overlay: bool,
     ) -> Result<(), FabricError> {
         let comp = Component::literal(ctx, msg)?;
-        if overlay {
-            static SEND_OV: OnceLock<CachedMethodId> = OnceLock::new();
-            if call_method_cached(
-                &SEND_OV,
+        static HAS_DISPLAY_CLIENT_MSG: OnceLock<bool> = OnceLock::new();
+        static SEND_MSG: OnceLock<CachedMethodId> = OnceLock::new();
+        static SEND_OV: OnceLock<CachedMethodId> = OnceLock::new();
+        const DISP_DESC: &str = "(Lnet/minecraft/network/chat/Component;Z)V";
+        let has_display_msg = crate::jni_cache::has_method_cached(
+            &HAS_DISPLAY_CLIENT_MSG,
+            &mut ctx.env,
+            "net/minecraft/world/entity/player/Player",
+            "displayClientMessage",
+            DISP_DESC,
+        );
+        if (!overlay || !ctx.has_class("net/minecraft/client/DeltaTracker")) && has_display_msg {
+            call_method_cached(
+                &SEND_MSG,
                 &mut ctx.env,
                 &self.0,
                 "net/minecraft/world/entity/player/Player",
-                "sendOverlayMessage",
-                "(Lnet/minecraft/network/chat/Component;)V",
-                &[JValue::Object(comp.as_jobject())],
-            )
-            .is_ok()
-            {
-                return Ok(());
-            }
-            let _ = ctx.env.exception_clear();
+                "displayClientMessage",
+                DISP_DESC,
+                &[
+                    JValue::Object(comp.as_jobject()),
+                    JValue::Bool(u8::from(overlay)),
+                ],
+            )?;
+            return Ok(());
         }
-        static SEND_MSG: OnceLock<CachedMethodId> = OnceLock::new();
         if call_method_cached(
+            &SEND_OV,
+            &mut ctx.env,
+            &self.0,
+            "net/minecraft/world/entity/player/Player",
+            "sendOverlayMessage",
+            "(Lnet/minecraft/network/chat/Component;)V",
+            &[JValue::Object(comp.as_jobject())],
+        )
+        .is_ok()
+        {
+            return Ok(());
+        }
+        let _ = ctx.env.exception_clear();
+        let comp2 = Component::literal(ctx, msg)?;
+        call_method_cached(
             &SEND_MSG,
             &mut ctx.env,
             &self.0,
             "net/minecraft/world/entity/player/Player",
             "displayClientMessage",
-            "(Lnet/minecraft/network/chat/Component;Z)V",
+            DISP_DESC,
             &[
-                JValue::Object(comp.as_jobject()),
+                JValue::Object(comp2.as_jobject()),
                 JValue::Bool(u8::from(overlay)),
             ],
-        )
-        .is_err()
-        {
-            let _ = ctx.env.exception_clear();
-            let comp2 = Component::literal(ctx, msg)?;
-            static SEND_OV2: OnceLock<CachedMethodId> = OnceLock::new();
-            call_method_cached(
-                &SEND_OV2,
-                &mut ctx.env,
-                &self.0,
-                "net/minecraft/world/entity/player/Player",
-                "sendOverlayMessage",
-                "(Lnet/minecraft/network/chat/Component;)V",
-                &[JValue::Object(comp2.as_jobject())],
-            )?;
-        }
+        )?;
         Ok(())
     }
 

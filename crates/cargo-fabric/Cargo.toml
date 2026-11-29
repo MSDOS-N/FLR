@@ -16,8 +16,8 @@ name = "cargo-fabric"
 path = "src/main.rs"
 
 [dependencies]
-fabric-rs-core = { version = "0.2.3", path = "../fabric-rs-core" }
-fabric-rs-codegen = { version = "0.2.3", path = "../fabric-rs-codegen" }
+fabric-rs-core = { version = "0.2.4", path = "../fabric-rs-core" }
+fabric-rs-codegen = { version = "0.2.4", path = "../fabric-rs-codegen" }
 cargo_metadata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,3 +26,8 @@ zip.workspace = true
 object.workspace = true
 walkdir.workspace = true
 flate2.workspace = true
+
+[package.metadata.docs.rs]
+cargo-args = ["--bins"]
+rustc-args = ["--document-private-items"]
+rustdoc-args = ["--document-private-items"]

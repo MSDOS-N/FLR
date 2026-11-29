@@ -115,7 +115,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
                     targets.push(t.clone());
                 }
             }
-            "--output" | "-o" => {
+            "--output" | "--out" | "-o" => {
                 i += 1;
                 output_opt = args.get(i).map(PathBuf::from);
             }

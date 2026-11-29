@@ -33,9 +33,15 @@ impl Rarity {
             Rarity::Epic => "EPIC",
         };
         let cls = ctx.find_class("net/minecraft/world/item/Rarity")?;
-        let val = ctx
-            .env
-            .get_static_field(cls, field, "Lnet/minecraft/world/item/Rarity;")?;
+        let mapped_field = crate::mappings::remap_field(
+            &mut ctx.env,
+            "net/minecraft/world/item/Rarity",
+            field,
+            "Lnet/minecraft/world/item/Rarity;",
+        );
+        let mapped_desc =
+            crate::mappings::remap_descriptor(&mut ctx.env, "Lnet/minecraft/world/item/Rarity;");
+        let val = ctx.env.get_static_field(cls, &*mapped_field, &mapped_desc)?;
         Ok(val.l()?)
     }
 }
@@ -189,30 +195,36 @@ impl<'local> Registry<'local> {
         // MC 1.21.2+/26.3 uses `getValue(Identifier)`, <= 1.21.1 used `get(ResourceLocation)`
         static GET_VALUE_ID: OnceLock<CachedMethodId> = OnceLock::new();
         static GET_LEGACY_ID: OnceLock<CachedMethodId> = OnceLock::new();
-        match call_method_cached(
-            &GET_VALUE_ID,
+        static USE_GET_VALUE: OnceLock<bool> = OnceLock::new();
+        let has_get_value = crate::jni_cache::has_method_cached(
+            &USE_GET_VALUE,
             &mut ctx.env,
-            &self.0,
             "net/minecraft/core/Registry",
             "getValue",
             &desc,
-            &[JValue::Object(&id_obj)],
-        ) {
-            Ok(v) => Ok(v.l()?),
-            Err(_) => {
-                let _ = ctx.env.exception_clear();
-                let id_obj2 = id.to_java(ctx)?;
-                let v = call_method_cached(
-                    &GET_LEGACY_ID,
-                    &mut ctx.env,
-                    &self.0,
-                    "net/minecraft/core/Registry",
-                    "get",
-                    &desc,
-                    &[JValue::Object(&id_obj2)],
-                )?;
-                Ok(v.l()?)
-            }
+        );
+        if has_get_value {
+            let v = call_method_cached(
+                &GET_VALUE_ID,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/core/Registry",
+                "getValue",
+                &desc,
+                &[JValue::Object(&id_obj)],
+            )?;
+            Ok(v.l()?)
+        } else {
+            let v = call_method_cached(
+                &GET_LEGACY_ID,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/core/Registry",
+                "get",
+                &desc,
+                &[JValue::Object(&id_obj)],
+            )?;
+            Ok(v.l()?)
         }
     }
 
@@ -500,10 +512,11 @@ impl ItemProperties {
         id: &Identifier,
     ) -> Result<JObject<'local>, FabricError> {
         const CLS: &str = "net/minecraft/world/item/Item$Properties";
-        static CTOR_ID: OnceLock<CachedMethodId> = OnceLock::new();
-        let mut props = new_object_cached(&CTOR_ID, &mut ctx.env, CLS, "()V", &[])?;
+        const FABRIC_SETTINGS_CLS: &str = "net/fabricmc/fabric/api/item/v1/FabricItemSettings";
 
-        // MC 1.21.2+ / 26.3+ requires Item$Properties.setId(ResourceKey<Item>)
+        // MC 1.21.2+ / 26.3+ requires Item$Properties.setId(ResourceKey<Item>).
+        // On older Fabric (<= 1.20.4), `FabricItemSettings extends Item$Properties` is available
+        // as an unobfuscated subclass and works interchangeably with vanilla `Item$Properties`.
         static SET_ID_METHOD: OnceLock<Option<CachedMethodId>> = OnceLock::new();
         let set_id_opt = SET_ID_METHOD.get_or_init(|| {
             let mapped = crate::mappings::remap_method(
@@ -524,6 +537,17 @@ impl ItemProperties {
             let _ = ctx.env.exception_clear();
             None
         });
+
+        static HAS_FABRIC_ITEM_SETTINGS: OnceLock<bool> = OnceLock::new();
+        static FABRIC_CTOR_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        static CTOR_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        let use_fabric_settings = set_id_opt.is_none()
+            && *HAS_FABRIC_ITEM_SETTINGS.get_or_init(|| ctx.has_class(FABRIC_SETTINGS_CLS));
+        let mut props = if use_fabric_settings {
+            new_object_cached(&FABRIC_CTOR_ID, &mut ctx.env, FABRIC_SETTINGS_CLS, "()V", &[])?
+        } else {
+            new_object_cached(&CTOR_ID, &mut ctx.env, CLS, "()V", &[])?
+        };
 
         if let Some(mid) = set_id_opt {
             let item_reg_key = BuiltInRegistries::key(ctx, "ITEM")?;
@@ -593,19 +617,34 @@ impl ItemProperties {
             .l()?;
         }
         if self.block_desc_prefix {
-            static BLOCK_PREFIX: OnceLock<CachedMethodId> = OnceLock::new();
-            if let Ok(v) = call_method_cached(
-                &BLOCK_PREFIX,
-                &mut ctx.env,
-                &props,
-                CLS,
-                "useBlockDescriptionPrefix",
-                &format!("()L{CLS};"),
-                &[],
-            ) {
-                props = v.l()?;
-            } else {
+            static BLOCK_PREFIX: OnceLock<Option<CachedMethodId>> = OnceLock::new();
+            let bp_opt = BLOCK_PREFIX.get_or_init(|| {
+                let sig = format!("()L{CLS};");
+                let mapped = crate::mappings::remap_method(
+                    &mut ctx.env,
+                    CLS,
+                    "useBlockDescriptionPrefix",
+                    &sig,
+                );
+                let desc = crate::mappings::remap_descriptor(&mut ctx.env, &sig);
+                if let Ok(c) = crate::jni_cache::find_class_mapped(&mut ctx.env, CLS) {
+                    if let Ok(mid) = ctx.env.get_method_id(&c, &*mapped, &desc) {
+                        return Some(CachedMethodId(mid.into_raw() as usize));
+                    }
+                }
                 let _ = ctx.env.exception_clear();
+                None
+            });
+            if let Some(mid) = bp_opt {
+                let raw = unsafe {
+                    ctx.env.call_method_unchecked(
+                        &props,
+                        mid.as_jmethod_id(),
+                        jni::signature::ReturnType::Object,
+                        &[],
+                    )
+                }?;
+                props = raw.l()?;
             }
         }
 

@@ -46,40 +46,64 @@ impl<'local> CompoundTag<'local> {
         Ok(())
     }
 
+    pub fn contains(&self, ctx: &mut JvmContext<'local>, key: &str) -> Result<bool, FabricError> {
+        static CONTAINS_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        let k = ctx.new_string(key)?;
+        Ok(call_method_cached(
+            &CONTAINS_ID,
+            &mut ctx.env,
+            &self.0,
+            "net/minecraft/nbt/CompoundTag",
+            "contains",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&k.into())],
+        )?
+        .z()?)
+    }
+
     pub fn get_int_or(
         &self,
         ctx: &mut JvmContext<'local>,
         key: &str,
         default_val: i32,
     ) -> Result<i32, FabricError> {
-        // MC 1.21.5+ / 26.3+ provides `getIntOr(String, int)`, earlier versions have `getInt(String) -> int`
+        // MC 1.21.5+ / 26.3+ provides `getIntOr(String, int)`, earlier versions use `contains` + `getInt`.
+        static HAS_GET_INT_OR: OnceLock<bool> = OnceLock::new();
         static GET_INT_OR: OnceLock<CachedMethodId> = OnceLock::new();
         static GET_INT_LEGACY: OnceLock<CachedMethodId> = OnceLock::new();
-        let k = ctx.new_string(key)?;
-        match call_method_cached(
-            &GET_INT_OR,
+        let use_modern = crate::jni_cache::has_method_cached(
+            &HAS_GET_INT_OR,
             &mut ctx.env,
-            &self.0,
             "net/minecraft/nbt/CompoundTag",
             "getIntOr",
             "(Ljava/lang/String;I)I",
-            &[JValue::Object(&k.into()), JValue::Int(default_val)],
-        ) {
-            Ok(v) => Ok(v.i()?),
-            Err(_) => {
-                let _ = ctx.env.exception_clear();
-                let k2 = ctx.new_string(key)?;
-                let v = call_method_cached(
-                    &GET_INT_LEGACY,
-                    &mut ctx.env,
-                    &self.0,
-                    "net/minecraft/nbt/CompoundTag",
-                    "getInt",
-                    "(Ljava/lang/String;)I",
-                    &[JValue::Object(&k2.into())],
-                )?;
-                Ok(v.i()?)
-            }
+        );
+        if use_modern {
+            let k = ctx.new_string(key)?;
+            let v = call_method_cached(
+                &GET_INT_OR,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/nbt/CompoundTag",
+                "getIntOr",
+                "(Ljava/lang/String;I)I",
+                &[JValue::Object(&k.into()), JValue::Int(default_val)],
+            )?;
+            Ok(v.i()?)
+        } else if !self.contains(ctx, key)? {
+            Ok(default_val)
+        } else {
+            let k = ctx.new_string(key)?;
+            let v = call_method_cached(
+                &GET_INT_LEGACY,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/nbt/CompoundTag",
+                "getInt",
+                "(Ljava/lang/String;)I",
+                &[JValue::Object(&k.into())],
+            )?;
+            Ok(v.i()?)
         }
     }
 
@@ -110,38 +134,45 @@ impl<'local> CompoundTag<'local> {
         key: &str,
         default_val: &str,
     ) -> Result<String, FabricError> {
+        static HAS_GET_STR_OR: OnceLock<bool> = OnceLock::new();
         static GET_STR_OR: OnceLock<CachedMethodId> = OnceLock::new();
         static GET_STR_LEGACY: OnceLock<CachedMethodId> = OnceLock::new();
-        let k = ctx.new_string(key)?;
-        let d = ctx.new_string(default_val)?;
-        match call_method_cached(
-            &GET_STR_OR,
+        let use_modern = crate::jni_cache::has_method_cached(
+            &HAS_GET_STR_OR,
             &mut ctx.env,
-            &self.0,
             "net/minecraft/nbt/CompoundTag",
             "getStringOr",
             "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[JValue::Object(&k.into()), JValue::Object(&d.into())],
-        ) {
-            Ok(v) => {
-                let obj = v.l()?;
-                ctx.get_string(&obj)
-            }
-            Err(_) => {
-                let _ = ctx.env.exception_clear();
-                let k2 = ctx.new_string(key)?;
-                let v = call_method_cached(
-                    &GET_STR_LEGACY,
-                    &mut ctx.env,
-                    &self.0,
-                    "net/minecraft/nbt/CompoundTag",
-                    "getString",
-                    "(Ljava/lang/String;)Ljava/lang/String;",
-                    &[JValue::Object(&k2.into())],
-                )?;
-                let obj = v.l()?;
-                ctx.get_string(&obj)
-            }
+        );
+        if use_modern {
+            let k = ctx.new_string(key)?;
+            let d = ctx.new_string(default_val)?;
+            let v = call_method_cached(
+                &GET_STR_OR,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/nbt/CompoundTag",
+                "getStringOr",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&k.into()), JValue::Object(&d.into())],
+            )?;
+            let obj = v.l()?;
+            ctx.get_string(&obj)
+        } else if !self.contains(ctx, key)? {
+            Ok(default_val.to_string())
+        } else {
+            let k = ctx.new_string(key)?;
+            let v = call_method_cached(
+                &GET_STR_LEGACY,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/nbt/CompoundTag",
+                "getString",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&k.into())],
+            )?;
+            let obj = v.l()?;
+            ctx.get_string(&obj)
         }
     }
 }

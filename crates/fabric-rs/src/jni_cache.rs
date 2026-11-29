@@ -255,3 +255,45 @@ pub fn get_static_field_cached<'local>(
     env.get_static_field_unchecked(&cls, fid.as_jstatic_field_id(), fty)
         .map_err(Into::into)
 }
+
+/// Checks (and caches in a `OnceLock`) whether a mapped instance method exists on `class_name`.
+pub fn has_method_cached(
+    cell: &'static OnceLock<bool>,
+    env: &mut JNIEnv<'_>,
+    class_name: &str,
+    method_name: &str,
+    descriptor: &str,
+) -> bool {
+    *cell.get_or_init(|| {
+        let mapped = crate::mappings::remap_method(env, class_name, method_name, descriptor);
+        let mapped_desc = crate::mappings::remap_descriptor(env, descriptor);
+        let ok = find_class_mapped(env, class_name)
+            .and_then(|c| Ok(env.get_method_id(&c, &*mapped, &mapped_desc)?))
+            .is_ok();
+        if !ok {
+            let _ = env.exception_clear();
+        }
+        ok
+    })
+}
+
+/// Checks (and caches in a `OnceLock`) whether a mapped static method exists on `class_name`.
+pub fn has_static_method_cached(
+    cell: &'static OnceLock<bool>,
+    env: &mut JNIEnv<'_>,
+    class_name: &str,
+    method_name: &str,
+    descriptor: &str,
+) -> bool {
+    *cell.get_or_init(|| {
+        let mapped = crate::mappings::remap_method(env, class_name, method_name, descriptor);
+        let mapped_desc = crate::mappings::remap_descriptor(env, descriptor);
+        let ok = find_class_mapped(env, class_name)
+            .and_then(|c| Ok(env.get_static_method_id(&c, &*mapped, &mapped_desc)?))
+            .is_ok();
+        if !ok {
+            let _ = env.exception_clear();
+        }
+        ok
+    })
+}

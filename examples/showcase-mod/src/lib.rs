@@ -18,6 +18,23 @@ bind_class!("net.minecraft.SharedConstants" as McSharedConstants);
 pub mod rust_reactor_block {
     use super::*;
 
+    fn notify_activation<'local>(
+        ctx: &mut JvmContext<'local>,
+        level_obj: &JObject<'local>,
+        player_obj: &JObject<'local>,
+    ) -> Result<JObject<'local>, FabricError> {
+        let level = Level::from_jobject(unsafe { JObject::from_raw(level_obj.as_raw()) });
+        let is_client = level.is_client_side(ctx)?;
+        std::mem::forget(level);
+        if !is_client {
+            let player = Player::from_jobject(unsafe { JObject::from_raw(player_obj.as_raw()) });
+            let _ = player.send_message(ctx, "[RustReactorBlock] Activated from Rust subclass!");
+            std::mem::forget(player);
+        }
+        InteractionResult::Success.to_java(ctx)
+    }
+
+    // MC 1.20.5+ / 26.3+ block activation hook
     #[override_method(
         name = "useWithoutItem",
         desc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;"
@@ -27,15 +44,20 @@ pub mod rust_reactor_block {
         _this: JObject<'local>,
         args: &[JObject<'local>],
     ) -> Result<JObject<'local>, FabricError> {
-        let level = Level::from_jobject(unsafe { JObject::from_raw(args[1].as_raw()) });
-        let is_client = level.is_client_side(ctx)?;
-        std::mem::forget(level);
-        if !is_client {
-            let player = Player::from_jobject(unsafe { JObject::from_raw(args[3].as_raw()) });
-            let _ = player.send_message(ctx, "[RustReactorBlock] Activated from Rust subclass!");
-            std::mem::forget(player);
-        }
-        InteractionResult::Success.to_java(ctx)
+        notify_activation(ctx, &args[1], &args[3])
+    }
+
+    // MC 1.20.1 - 1.20.4 block activation hook
+    #[override_method(
+        name = "use",
+        desc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;"
+    )]
+    pub fn on_use_legacy<'local>(
+        ctx: &mut JvmContext<'local>,
+        _this: JObject<'local>,
+        args: &[JObject<'local>],
+    ) -> Result<JObject<'local>, FabricError> {
+        notify_activation(ctx, &args[1], &args[3])
     }
 }
 
@@ -155,18 +177,22 @@ pub fn on_init(ctx: &mut JvmContext<'_>) -> Result<(), FabricError> {
             let read_back = overworld.get_block_state(cc, &pos)?;
             let is_air = read_back.is_air(cc)?;
 
-            // Verify custom ItemStack creation
+            // Verify custom ItemStack creation & same-item comparison
             let gem_id = id!("showcase_mod", "rust_gem");
             let gem = Registry::get_item(cc, &gem_id)?;
             let stack = ItemStack::new(cc, &gem, 16)?;
+            let stack_copy = stack.copy(cc)?;
+            let same_stack = ItemStack::is_same_item_same_components(cc, &stack, &stack_copy)?;
             let stack_count = stack.get_count(cc)?;
 
-            // Verify CompoundTag NBT roundtrip
+            // Verify CompoundTag NBT roundtrip & missing-key default behavior
             let nbt = CompoundTag::new(cc)?;
             nbt.put_int(cc, "flr_magic", 42)?;
             nbt.put_string(cc, "flr_lang", "rust")?;
             let magic = nbt.get_int_or(cc, "flr_magic", -1)?;
+            let missing_int = nbt.get_int_or(cc, "flr_missing_int", 99)?;
             let lang = nbt.get_string_or(cc, "flr_lang", "")?;
+            let missing_str = nbt.get_string_or(cc, "flr_missing_str", "fallback")?;
 
             // Verify bind_class! SharedConstants
             let cur_ver = McSharedConstants::get_current_version(cc)?;
@@ -176,19 +202,25 @@ pub fn on_init(ctx: &mut JvmContext<'_>) -> Result<(), FabricError> {
                 || TICK_COUNT.load(Ordering::SeqCst) == 0
                 || !placed
                 || is_air
+                || !same_stack
                 || stack_count != 16
                 || magic != 42
+                || missing_int != 99
                 || lang != "rust"
+                || missing_str != "fallback"
             {
                 let err_msg = format!(
-                    "[showcase-mod] CHECK_FAILED started={} ticks={} placed={} is_air={} stack={} magic={} lang={}",
+                    "[showcase-mod] CHECK_FAILED started={} ticks={} placed={} is_air={} same_stack={} stack={} magic={} missing_int={} lang={} missing_str={}",
                     STARTED_FLAG.load(Ordering::SeqCst),
                     TICK_COUNT.load(Ordering::SeqCst),
                     placed,
                     is_air,
+                    same_stack,
                     stack_count,
                     magic,
-                    lang
+                    missing_int,
+                    lang,
+                    missing_str
                 );
                 src.send_failure(cc, &err_msg)?;
                 println!("{err_msg}");

@@ -1044,13 +1044,28 @@ impl<'local> ItemStack<'local> {
         a: &ItemStack<'local>,
         b: &ItemStack<'local>,
     ) -> Result<bool, FabricError> {
-        static SAME: OnceLock<CachedStaticMethodId> = OnceLock::new();
-        Ok(call_static_method_cached(
-            &SAME,
+        static HAS_COMPONENTS_FN: OnceLock<bool> = OnceLock::new();
+        static SAME_COMPONENTS: OnceLock<CachedStaticMethodId> = OnceLock::new();
+        static SAME_TAGS: OnceLock<CachedStaticMethodId> = OnceLock::new();
+        const DESC: &str = "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)Z";
+        let use_components = crate::jni_cache::has_static_method_cached(
+            &HAS_COMPONENTS_FN,
             &mut ctx.env,
             "net/minecraft/world/item/ItemStack",
             "isSameItemSameComponents",
-            "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)Z",
+            DESC,
+        );
+        let (cell, name) = if use_components {
+            (&SAME_COMPONENTS, "isSameItemSameComponents")
+        } else {
+            (&SAME_TAGS, "isSameItemSameTags")
+        };
+        Ok(call_static_method_cached(
+            cell,
+            &mut ctx.env,
+            "net/minecraft/world/item/ItemStack",
+            name,
+            DESC,
             &[JValue::Object(&a.0), JValue::Object(&b.0)],
         )?
         .z()?)
@@ -1367,12 +1382,20 @@ impl<'local> Level<'local> {
         block: &Block<'local>,
         delay: i32,
     ) -> Result<(), FabricError> {
+        static HAS_SCHED_ACCESS: OnceLock<bool> = OnceLock::new();
         static SCHED: OnceLock<CachedMethodId> = OnceLock::new();
+        let owner = if *HAS_SCHED_ACCESS
+            .get_or_init(|| ctx.has_class("net/minecraft/world/level/ScheduledTickAccess"))
+        {
+            "net/minecraft/world/level/ScheduledTickAccess"
+        } else {
+            "net/minecraft/world/level/LevelAccessor"
+        };
         call_method_cached(
             &SCHED,
             &mut ctx.env,
             &self.0,
-            "net/minecraft/world/level/ScheduledTickAccess",
+            owner,
             "scheduleTick",
             "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;I)V",
             &[
