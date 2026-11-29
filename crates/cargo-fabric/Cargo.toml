@@ -16,8 +16,8 @@ name = "cargo-fabric"
 path = "src/main.rs"
 
 [dependencies]
-fabric-rs-core = { version = "0.2.2", path = "../fabric-rs-core" }
-fabric-rs-codegen = { version = "0.2.2", path = "../fabric-rs-codegen" }
+fabric-rs-core = { version = "0.2.3", path = "../fabric-rs-core" }
+fabric-rs-codegen = { version = "0.2.3", path = "../fabric-rs-codegen" }
 cargo_metadata.workspace = true
 serde.workspace = true
 serde_json.workspace = true

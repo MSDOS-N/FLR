@@ -77,6 +77,28 @@ pub fn generate_subclass_trampolines(
     cw.finish().map(Some)
 }
 
+fn resolve_subclass_method<'a>(
+    idx: &'a SdkIndex,
+    super_named: &str,
+    interfaces: &[String],
+    name: &str,
+    desc: &str,
+) -> Option<(
+    &'a fabric_rs_core::index::ClassEntry,
+    &'a fabric_rs_core::index::MethodEntry,
+)> {
+    if let Some(res) = idx.resolve_method(super_named, name, Some(desc)) {
+        return Some(res);
+    }
+    for iface in interfaces {
+        let iface_named = iface.replace('.', "/");
+        if let Some(res) = idx.resolve_method(&iface_named, name, Some(desc)) {
+            return Some(res);
+        }
+    }
+    None
+}
+
 /// Synthesizes a bespoke `.class` for a Rust `#[subclass]`, emitting ONLY the requested
 /// constructors and overridden methods and remapping superclass/method descriptors when obfuscated.
 pub fn generate_subclass_bytes(
@@ -219,10 +241,16 @@ pub fn generate_subclass_bytes(
         }
     }
 
-    // Overridden methods
+    // Overridden methods (search superclass chain and implemented interfaces)
     for m in &sub.methods {
         let (rt_name, rt_desc) = if let Some(idx) = index {
-            if let Some((_, found)) = idx.resolve_method(&super_named, &m.method_name, Some(&m.descriptor)) {
+            if let Some((_, found)) = resolve_subclass_method(
+                idx,
+                &super_named,
+                &sub.interfaces,
+                &m.method_name,
+                &m.descriptor,
+            ) {
                 if is_obfuscated {
                     (found.runtime_name.clone(), found.runtime_descriptor.clone())
                 } else {

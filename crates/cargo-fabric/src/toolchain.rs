@@ -125,6 +125,23 @@ pub fn discover_jars(
             continue;
         }
         if found.mc_jar.is_none() {
+            let remapped_root = root.join(".fabric").join("remappedJars");
+            if remapped_root.is_dir() {
+                if let Ok(entries) = fs::read_dir(&remapped_root) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if p.is_dir() && name.starts_with(&format!("minecraft-{mc}")) {
+                            if let Some(j) = walk_find_jar(&p, "-intermediary.jar") {
+                                found.mc_jar = Some(j);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if found.mc_jar.is_none() {
             let direct = root.join("versions").join(mc).join(format!("server-{mc}.jar"));
             if direct.is_file() {
                 found.mc_jar = Some(direct);

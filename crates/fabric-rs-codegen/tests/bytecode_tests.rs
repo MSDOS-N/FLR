@@ -297,3 +297,143 @@ c\tbtn\tnet/minecraft/class_1309
     let cfg = generate_mixins_json("legacy", &[mixin_meta], 21, !refmap.is_empty());
     assert_eq!(cfg.refmap.as_deref(), Some("legacy.refmap.json"));
 }
+
+#[test]
+fn obfuscated_at_target_accessor_and_interface_subclass_remap() {
+    use fabric_rs_codegen::mixin_gen::generate_refmap_json;
+    use fabric_rs_core::index::{ClassEntry, FieldEntry, MethodEntry, SdkIndex};
+
+    let mut idx = SdkIndex::new("1.20.1", "0.20.1", "0.92.12", true, 61);
+    idx.classes.insert(
+        "net/minecraft/world/level/Level".to_string(),
+        ClassEntry {
+            name: "net/minecraft/world/level/Level".to_string(),
+            runtime_name: "net/minecraft/class_1937".to_string(),
+            super_name: Some("java/lang/Object".to_string()),
+            interfaces: vec![],
+            access_flags: 0x0421,
+            methods: vec![],
+            fields: vec![],
+            origin: SourceOrigin::Minecraft,
+        },
+    );
+    idx.classes.insert(
+        "net/minecraft/world/entity/Entity".to_string(),
+        ClassEntry {
+            name: "net/minecraft/world/entity/Entity".to_string(),
+            runtime_name: "net/minecraft/class_1297".to_string(),
+            super_name: Some("java/lang/Object".to_string()),
+            interfaces: vec![],
+            access_flags: 0x0421,
+            methods: vec![MethodEntry {
+                name: "tick".to_string(),
+                runtime_name: "method_5773".to_string(),
+                descriptor: "()V".to_string(),
+                runtime_descriptor: "()V".to_string(),
+                access_flags: 0x0001,
+                signature: None,
+            }],
+            fields: vec![FieldEntry {
+                name: "level".to_string(),
+                runtime_name: "field_6002".to_string(),
+                descriptor: "Lnet/minecraft/world/level/Level;".to_string(),
+                runtime_descriptor: "Lnet/minecraft/class_1937;".to_string(),
+                access_flags: 0x0002,
+            }],
+            origin: SourceOrigin::Minecraft,
+        },
+    );
+    idx.classes.insert(
+        "net/minecraft/world/level/LevelAccessor".to_string(),
+        ClassEntry {
+            name: "net/minecraft/world/level/LevelAccessor".to_string(),
+            runtime_name: "net/minecraft/class_1936".to_string(),
+            super_name: None,
+            interfaces: vec![],
+            access_flags: 0x0601,
+            methods: vec![MethodEntry {
+                name: "getLevel".to_string(),
+                runtime_name: "method_8400".to_string(),
+                descriptor: "()Lnet/minecraft/world/level/Level;".to_string(),
+                runtime_descriptor: "()Lnet/minecraft/class_1937;".to_string(),
+                access_flags: 0x0401,
+                signature: None,
+            }],
+            fields: vec![],
+            origin: SourceOrigin::Minecraft,
+        },
+    );
+
+    let mixin_meta = MixinMeta {
+        mixin_class: "dev.fabricrs.mod_obf.mixins.EntityMixin".to_string(),
+        target_class: "net/minecraft/world/entity/Entity".to_string(),
+        priority: 1000,
+        side: "common".to_string(),
+        remap: true,
+        methods: vec![
+            MixinMethodMeta {
+                kind: MixinMethodKind::Inject,
+                rust_fn_name: "on_tick_invoke".to_string(),
+                target_method: "tick()V".to_string(),
+                target_desc: "()V".to_string(),
+                at: "INVOKE".to_string(),
+                at_value: Some("Lnet/minecraft/world/entity/Entity;tick()V".to_string()),
+                cancellable: false,
+                jni_symbol: "dummy".to_string(),
+                field_name: None,
+                arg_index: None,
+                ordinal: None,
+            },
+            MixinMethodMeta {
+                kind: MixinMethodKind::Accessor,
+                rust_fn_name: "getLevel".to_string(),
+                target_method: "getLevel".to_string(),
+                target_desc: "()Lnet/minecraft/world/level/Level;".to_string(),
+                at: "HEAD".to_string(),
+                at_value: None,
+                cancellable: false,
+                jni_symbol: "dummy".to_string(),
+                field_name: Some("level".to_string()),
+                arg_index: None,
+                ordinal: None,
+            },
+        ],
+    };
+
+    let mut refmap = BTreeMap::new();
+    let mx_bytes = generate_mixin_class("obf", &mixin_meta, Some(&idx), 17, &mut refmap).unwrap();
+    assert!(!mx_bytes.is_empty());
+    let refmap_str = generate_refmap_json(&refmap).to_string();
+    assert!(refmap_str.contains("Lnet/minecraft/class_1297;method_5773()V"));
+    assert!(refmap_str.contains("field_6002"));
+
+    // Verify Accessor descriptor inside bytecode was remapped from named Level -> class_1937
+    assert!(
+        mx_bytes
+            .windows(b"()Lnet/minecraft/class_1937;".len())
+            .any(|w| w == b"()Lnet/minecraft/class_1937;"),
+        "Accessor descriptor must be remapped to intermediary class"
+    );
+
+    // Verify Subclass implementing interface resolves obfuscated method from sub.interfaces
+    let sub_meta = SubclassMeta {
+        java_class_name: "dev/fabricrs/mod_obf/sub/CustomAccessor".to_string(),
+        super_class: "java/lang/Object".to_string(),
+        interfaces: vec!["net/minecraft/world/level/LevelAccessor".to_string()],
+        constructors: vec![],
+        methods: vec![SubclassMethodMeta {
+            method_name: "getLevel".to_string(),
+            descriptor: "()Lnet/minecraft/world/level/Level;".to_string(),
+            jni_symbol: "trampoline:custom_get_level".to_string(),
+            is_static: false,
+            pass_super_handle: false,
+        }],
+        super_calls: vec![],
+        has_rust_handle: false,
+    };
+    let sub_bytes = generate_subclass_bytes("obf", &sub_meta, Some(&idx), 17).unwrap();
+    assert!(
+        sub_bytes.windows(b"method_8400".len()).any(|w| w == b"method_8400"),
+        "Interface-implemented method name must be remapped"
+    );
+}

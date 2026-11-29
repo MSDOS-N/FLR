@@ -130,10 +130,14 @@ impl CreativeModeTabEvents {
         .or_else(|_| {
             let _ = ctx.env.exception_clear();
             let cls = ctx.find_class(events_cls)?;
+            let desc = crate::mappings::remap_descriptor(
+                &mut ctx.env,
+                "(Lnet/minecraft/resources/ResourceKey;)Lnet/fabricmc/fabric/api/event/Event;",
+            );
             let ev = ctx.env.call_static_method(
                 cls,
                 "modifyEntriesEvent",
-                "(Lnet/minecraft/resources/ResourceKey;)Lnet/fabricmc/fabric/api/event/Event;",
+                &desc,
                 &[JValue::Object(tab_key.as_jobject())],
             )?;
             Ok::<_, FabricError>(ev)
@@ -162,14 +166,13 @@ impl FabricCreativeModeTab {
             "net/fabricmc/fabric/api/itemgroup/v1/FabricItemGroup"
         };
         let jcls = ctx.find_class(cls)?;
+        let desc = crate::mappings::remap_descriptor(
+            &mut ctx.env,
+            "()Lnet/minecraft/world/item/CreativeModeTab$Builder;",
+        );
         Ok(ctx
             .env
-            .call_static_method(
-                jcls,
-                "builder",
-                "()Lnet/minecraft/world/item/CreativeModeTab$Builder;",
-                &[],
-            )?
+            .call_static_method(jcls, "builder", &desc, &[])?
             .l()?)
     }
 

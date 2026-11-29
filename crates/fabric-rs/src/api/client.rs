@@ -10,8 +10,8 @@ use crate::api::world::{Axis, BlockState, Direction, ItemStack, Level};
 use crate::error::FabricError;
 use crate::events::{register_static_fabric_event, void_closure};
 use crate::jni_cache::{
-    call_method_cached, call_static_method_cached, get_static_field_cached, new_object_cached,
-    CachedMethodId, CachedStaticFieldId, CachedStaticMethodId,
+    call_method_cached, call_static_method_cached, get_field_cached, get_static_field_cached,
+    new_object_cached, CachedFieldId, CachedMethodId, CachedStaticFieldId, CachedStaticMethodId,
 };
 use crate::runtime::{EnvType, JvmContext, McObject};
 
@@ -457,11 +457,20 @@ impl RenderHelpers {
         Ok(())
     }
 
-    pub fn render_state_light_coords(
-        ctx: &mut JvmContext<'_>,
-        render_state: &JObject<'_>,
+    pub fn render_state_light_coords<'a>(
+        ctx: &mut JvmContext<'a>,
+        render_state: &JObject<'a>,
     ) -> Result<i32, FabricError> {
-        Ok(ctx.env.get_field(render_state, "lightCoords", "I")?.i()?)
+        static F_LIGHT: OnceLock<CachedFieldId> = OnceLock::new();
+        Ok(get_field_cached(
+            &F_LIGHT,
+            &mut ctx.env,
+            render_state,
+            "net/minecraft/client/renderer/blockentity/state/BlockEntityRenderState",
+            "lightCoords",
+            "I",
+        )?
+        .i()?)
     }
 
     pub fn new_item_stack_render_state<'local>(
@@ -788,12 +797,16 @@ pub fn register_key_mapping<'local>(
         "net/fabricmc/fabric/api/client/keybinding/v1/KeyBindingHelper"
     };
     let cls = ctx.find_class(helper)?;
+    let desc = crate::mappings::remap_descriptor(
+        &mut ctx.env,
+        "(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;",
+    );
     let obj = ctx
         .env
         .call_static_method(
             cls,
             "registerKeyBinding",
-            "(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;",
+            &desc,
             &[JValue::Object(&key_mapping.0)],
         )
         .or_else(|_| -> Result<_, FabricError> {
@@ -802,7 +815,7 @@ pub fn register_key_mapping<'local>(
             Ok(ctx.env.call_static_method(
                 cls2,
                 "registerKeyMapping",
-                "(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;",
+                &desc,
                 &[JValue::Object(&key_mapping.0)],
             )?)
         })?

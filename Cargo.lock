@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-fabric"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cargo_metadata",
  "fabric-rs-codegen",
@@ -133,7 +133,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "fabric-rs-codegen"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "fabric-rs-core",
  "flate2",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "fabric-rs-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "flate2",
  "serde",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "fabric-rs-macros"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "fabric-rs-codegen",
  "fabric-rs-core",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "fabric-rs-sdk"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "fabric-rs-core",
  "fabric-rs-macros",

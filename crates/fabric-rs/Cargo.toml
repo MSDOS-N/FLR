@@ -16,8 +16,8 @@ name = "fabric_rs"
 
 [dependencies]
 jni.workspace = true
-fabric-rs-core = { version = "0.2.2", path = "../fabric-rs-core" }
-fabric-rs-macros = { version = "0.2.2", path = "../fabric-rs-macros" }
+fabric-rs-core = { version = "0.2.3", path = "../fabric-rs-core" }
+fabric-rs-macros = { version = "0.2.3", path = "../fabric-rs-macros" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

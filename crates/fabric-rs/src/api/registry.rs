@@ -1003,10 +1003,17 @@ impl<'local> SoundEvent<'local> {
                     if desc == "Lnet/minecraft/sounds/SoundEvent;" {
                         return Ok(SoundEvent(obj));
                     }
-                    let unwrapped = ctx
-                        .env
-                        .call_method(&obj, "value", "()Ljava/lang/Object;", &[])?
-                        .l()?;
+                    static HOLDER_VAL: OnceLock<CachedMethodId> = OnceLock::new();
+                    let unwrapped = call_method_cached(
+                        &HOLDER_VAL,
+                        &mut ctx.env,
+                        &obj,
+                        "net/minecraft/core/Holder",
+                        "value",
+                        "()Ljava/lang/Object;",
+                        &[],
+                    )?
+                    .l()?;
                     return Ok(SoundEvent(unwrapped));
                 }
                 Err(_) => {

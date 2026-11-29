@@ -9,8 +9,8 @@ use crate::api::entity::Entity;
 use crate::api::registry::{Block, BlockEntity, Item, SoundEvent};
 use crate::error::FabricError;
 use crate::jni_cache::{
-    call_method_cached, call_static_method_cached, get_static_field_cached, new_object_cached,
-    CachedMethodId, CachedStaticFieldId, CachedStaticMethodId,
+    call_method_cached, call_static_method_cached, get_field_cached, get_static_field_cached,
+    new_object_cached, CachedFieldId, CachedMethodId, CachedStaticFieldId, CachedStaticMethodId,
 };
 use crate::runtime::{JvmContext, McObject};
 
@@ -58,8 +58,14 @@ impl Axis {
 
     pub fn to_java<'local>(self, ctx: &mut JvmContext<'local>) -> Result<JObject<'local>, FabricError> {
         let cls = ctx.find_class("net/minecraft/core/Direction$Axis")?;
+        let field = crate::mappings::remap_field(
+            &mut ctx.env,
+            "net/minecraft/core/Direction$Axis",
+            self.as_str(),
+            "Lnet/minecraft/core/Direction$Axis;",
+        );
         let desc = crate::mappings::remap_descriptor(&mut ctx.env, "Lnet/minecraft/core/Direction$Axis;");
-        let val = ctx.env.get_static_field(cls, self.as_str(), &desc)?;
+        let val = ctx.env.get_static_field(cls, &*field, &desc)?;
         Ok(val.l()?)
     }
 
@@ -177,9 +183,14 @@ impl Direction {
 
     pub fn to_java<'local>(self, ctx: &mut JvmContext<'local>) -> Result<JObject<'local>, FabricError> {
         let cls = ctx.find_class("net/minecraft/core/Direction")?;
-        let val = ctx
-            .env
-            .get_static_field(cls, self.as_str(), "Lnet/minecraft/core/Direction;")?;
+        let field = crate::mappings::remap_field(
+            &mut ctx.env,
+            "net/minecraft/core/Direction",
+            self.as_str(),
+            "Lnet/minecraft/core/Direction;",
+        );
+        let desc = crate::mappings::remap_descriptor(&mut ctx.env, "Lnet/minecraft/core/Direction;");
+        let val = ctx.env.get_static_field(cls, &*field, &desc)?;
         Ok(val.l()?)
     }
 
@@ -205,15 +216,19 @@ pub enum InteractionHand {
 
 impl InteractionHand {
     pub fn to_java<'local>(self, ctx: &mut JvmContext<'local>) -> Result<JObject<'local>, FabricError> {
-        let field = match self {
+        let field_named = match self {
             InteractionHand::MainHand => "MAIN_HAND",
             InteractionHand::OffHand => "OFF_HAND",
         };
         let cls = ctx.find_class("net/minecraft/world/InteractionHand")?;
-        Ok(ctx
-            .env
-            .get_static_field(cls, field, "Lnet/minecraft/world/InteractionHand;")?
-            .l()?)
+        let field = crate::mappings::remap_field(
+            &mut ctx.env,
+            "net/minecraft/world/InteractionHand",
+            field_named,
+            "Lnet/minecraft/world/InteractionHand;",
+        );
+        let desc = crate::mappings::remap_descriptor(&mut ctx.env, "Lnet/minecraft/world/InteractionHand;");
+        Ok(ctx.env.get_static_field(cls, &*field, &desc)?.l()?)
     }
 
     pub fn from_java<'a>(ctx: &mut JvmContext<'a>, obj: &JObject<'a>) -> Result<Self, FabricError> {
@@ -257,8 +272,14 @@ impl InteractionResult {
             "Lnet/minecraft/world/InteractionResult$TryEmptyHandInteraction;",
             "Lnet/minecraft/world/InteractionResult;",
         ] {
+            let mapped_field = crate::mappings::remap_field(
+                &mut ctx.env,
+                "net/minecraft/world/InteractionResult",
+                field,
+                desc,
+            );
             let mapped_desc = crate::mappings::remap_descriptor(&mut ctx.env, desc);
-            if let Ok(val) = ctx.env.get_static_field(&cls, field, &mapped_desc) {
+            if let Ok(val) = ctx.env.get_static_field(&cls, &*mapped_field, &mapped_desc) {
                 return Ok(val.l()?);
             }
             let _ = ctx.env.exception_clear();
@@ -267,6 +288,19 @@ impl InteractionResult {
             "Failed to resolve InteractionResult.{field}"
         )))
     }
+}
+
+fn read_vec3<'local>(
+    ctx: &mut JvmContext<'local>,
+    vec: &JObject<'local>,
+) -> Result<(f64, f64, f64), FabricError> {
+    static FX: OnceLock<CachedFieldId> = OnceLock::new();
+    static FY: OnceLock<CachedFieldId> = OnceLock::new();
+    static FZ: OnceLock<CachedFieldId> = OnceLock::new();
+    let x = get_field_cached(&FX, &mut ctx.env, vec, "net/minecraft/world/phys/Vec3", "x", "D")?.d()?;
+    let y = get_field_cached(&FY, &mut ctx.env, vec, "net/minecraft/world/phys/Vec3", "y", "D")?.d()?;
+    let z = get_field_cached(&FZ, &mut ctx.env, vec, "net/minecraft/world/phys/Vec3", "z", "D")?.d()?;
+    Ok((x, y, z))
 }
 
 /// Wrapper for `net.minecraft.core.BlockPos`.
@@ -557,10 +591,7 @@ impl<'local> FluidState<'local> {
             &[JValue::Object(level.as_jobject()), JValue::Object(pos.as_jobject())],
         )?
         .l()?;
-        let x = ctx.env.get_field(&vec, "x", "D")?.d()?;
-        let y = ctx.env.get_field(&vec, "y", "D")?.d()?;
-        let z = ctx.env.get_field(&vec, "z", "D")?.d()?;
-        Ok((x, y, z))
+        read_vec3(ctx, &vec)
     }
 }
 
@@ -2075,10 +2106,7 @@ impl<'local> BlockHitResult<'local> {
             &[],
         )?
         .l()?;
-        let x = ctx.env.get_field(&vec, "x", "D")?.d()?;
-        let y = ctx.env.get_field(&vec, "y", "D")?.d()?;
-        let z = ctx.env.get_field(&vec, "z", "D")?.d()?;
-        Ok((x, y, z))
+        read_vec3(ctx, &vec)
     }
 }
 
@@ -2155,10 +2183,7 @@ impl<'local> UseOnContext<'local> {
             &[],
         )?
         .l()?;
-        let x = ctx.env.get_field(&vec, "x", "D")?.d()?;
-        let y = ctx.env.get_field(&vec, "y", "D")?.d()?;
-        let z = ctx.env.get_field(&vec, "z", "D")?.d()?;
-        Ok((x, y, z))
+        read_vec3(ctx, &vec)
     }
 
     pub fn get_player(

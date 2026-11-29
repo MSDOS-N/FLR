@@ -268,7 +268,7 @@ pub fn package_mod_jar(
     if sdk_index.is_obfuscated {
         if let Some(full_map) = mappings {
             let (retained, map_bytes) =
-                build_tree_shaken_mappings_bin(full_map, &primary_bytes, &meta)?;
+                build_tree_shaken_mappings_bin(full_map, &primary_bytes, &meta, Some(sdk_index))?;
             println!(
                 ">>> [packager] Bundled tree-shaken mappings: {} classes ({} bytes)",
                 retained,

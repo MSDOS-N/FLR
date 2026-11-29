@@ -269,6 +269,105 @@ pub fn remap_descriptor(env: &mut JNIEnv, desc: &str) -> String {
     core_remap_desc(desc, &mappings.class_map)
 }
 
+/// Collects `start_internal` plus all transitive superclasses and interfaces in BFS order (dot-free internal names).
+fn collect_supertypes_bfs(env: &mut JNIEnv, start_internal: &str, max_types: usize) -> Vec<String> {
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    let mut out = Vec::new();
+
+    if let Ok(start_cls) = env.find_class(start_internal) {
+        let start_obj = JObject::from(start_cls);
+        if visited.insert(start_internal.to_string()) {
+            queue.push_back((start_internal.to_string(), start_obj));
+        }
+    } else {
+        let _ = env.exception_clear();
+        return out;
+    }
+
+    while let Some((cls_name, cls_obj)) = queue.pop_front() {
+        out.push(cls_name);
+        if out.len() >= max_types {
+            break;
+        }
+
+        if let Ok(sup_val) = env.call_method(&cls_obj, "getSuperclass", "()Ljava/lang/Class;", &[]) {
+            if let Ok(sup) = sup_val.l() {
+                if !sup.is_null() {
+                    if let Ok(name_val) =
+                        env.call_method(&sup, "getName", "()Ljava/lang/String;", &[])
+                    {
+                        if let Ok(name_obj) = name_val.l() {
+                            if let Ok(jstr) = env.get_string(&JString::from(name_obj)) {
+                                let sup_internal = String::from(jstr).replace('.', "/");
+                                if visited.insert(sup_internal.clone()) {
+                                    queue.push_back((sup_internal, sup));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let _ = env.exception_clear();
+        }
+
+        if let Ok(ifaces_val) =
+            env.call_method(&cls_obj, "getInterfaces", "()[Ljava/lang/Class;", &[])
+        {
+            if let Ok(ifaces_obj) = ifaces_val.l() {
+                if !ifaces_obj.is_null() {
+                    let arr = jni::objects::JObjectArray::from(ifaces_obj);
+                    if let Ok(len) = env.get_array_length(&arr) {
+                        for idx in 0..len {
+                            let Ok(iface) = env.get_object_array_element(&arr, idx) else {
+                                continue;
+                            };
+                            if iface.is_null() {
+                                continue;
+                            }
+                            if let Ok(name_val) =
+                                env.call_method(&iface, "getName", "()Ljava/lang/String;", &[])
+                            {
+                                if let Ok(name_obj) = name_val.l() {
+                                    if let Ok(jstr) = env.get_string(&JString::from(name_obj)) {
+                                        let iface_internal = String::from(jstr).replace('.', "/");
+                                        if visited.insert(iface_internal.clone()) {
+                                            queue.push_back((iface_internal, iface));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let _ = env.exception_clear();
+        }
+    }
+
+    out
+}
+
+fn mapping_resolver_instance<'a>(env: &mut JNIEnv<'a>) -> Option<JObject<'a>> {
+    let fl_cls = env.find_class("net/fabricmc/loader/api/FabricLoader").ok()?;
+    let loader = env
+        .call_static_method(fl_cls, "getInstance", "()Lnet/fabricmc/loader/api/FabricLoader;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    env.call_method(
+        &loader,
+        "getMappingResolver",
+        "()Lnet/fabricmc/loader/api/MappingResolver;",
+        &[],
+    )
+    .ok()?
+    .l()
+    .ok()
+}
+
 fn resolve_method_hierarchy_via_loader(
     env: &mut JNIEnv,
     owner_norm: &str,
@@ -279,74 +378,52 @@ fn resolve_method_hierarchy_via_loader(
     let inter_owner = remap_class(env, owner_norm).into_owned();
     let inter_desc = core_remap_desc(desc, &mappings.class_map);
 
-    let fl_cls = env.find_class("net/fabricmc/loader/api/FabricLoader").ok()?;
-    let loader = env
-        .call_static_method(fl_cls, "getInstance", "()Lnet/fabricmc/loader/api/FabricLoader;", &[])
-        .ok()?
-        .l()
-        .ok()?;
-    let resolver = env
-        .call_method(&loader, "getMappingResolver", "()Lnet/fabricmc/loader/api/MappingResolver;", &[])
-        .ok()?
-        .l()
-        .ok()?;
+    let resolver = mapping_resolver_instance(env);
+    let ns_j = resolver.as_ref().and_then(|_| env.new_string("named").ok());
+    let method_j = resolver.as_ref().and_then(|_| env.new_string(method_name).ok());
+    let desc_j = resolver.as_ref().and_then(|_| env.new_string(&inter_desc).ok());
 
-    let ns_j = env.new_string("named").ok()?;
-    let owner_j = env.new_string(inter_owner.replace('/', ".")).ok()?;
-    let method_j = env.new_string(method_name).ok()?;
-    let desc_j = env.new_string(&inter_desc).ok()?;
-
-    if let Ok(val) = env.call_method(
-        &resolver,
-        "mapMethodName",
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-        &[
-            JValue::Object(&ns_j.into()),
-            JValue::Object(&owner_j.into()),
-            JValue::Object(&method_j.into()),
-            JValue::Object(&desc_j.into()),
-        ],
-    ) {
-        if let Ok(obj) = val.l() {
-            let s: String = env.get_string(&JString::from(obj)).ok()?.into();
-            if s != method_name {
-                return Some(s);
-            }
-        }
-    } else {
-        let _ = env.exception_clear();
-    }
-
-    // Walk superclasses via Class.getSuperclass()
-    let mut curr_obj = JObject::from(env.find_class(&inter_owner).ok()?);
-    for _ in 0..12 {
-        let sup = env
-            .call_method(&curr_obj, "getSuperclass", "()Ljava/lang/Class;", &[])
-            .ok()?
-            .l()
-            .ok()?;
-        if sup.is_null() {
-            break;
-        }
-        let sup_name_obj = env
-            .call_method(&sup, "getName", "()Ljava/lang/String;", &[])
-            .ok()?
-            .l()
-            .ok()?;
-        let sup_dot: String = env.get_string(&JString::from(sup_name_obj)).ok()?.into();
-        let sup_internal = sup_dot.replace('.', "/");
+    for type_internal in collect_supertypes_bfs(env, &inter_owner, 64) {
         if let Some(hit) = mappings
             .method_map
-            .get(&(sup_internal.clone(), method_name.to_string(), inter_desc.clone()))
+            .get(&(type_internal.clone(), method_name.to_string(), inter_desc.clone()))
             .or_else(|| {
                 mappings
                     .method_map
-                    .get(&(sup_internal, method_name.to_string(), desc.to_string()))
+                    .get(&(type_internal.clone(), method_name.to_string(), desc.to_string()))
             })
         {
             return Some(hit.clone());
         }
-        curr_obj = sup;
+
+        if let (Some(res), Some(ns), Some(meth), Some(dsc)) =
+            (resolver.as_ref(), ns_j.as_ref(), method_j.as_ref(), desc_j.as_ref())
+        {
+            if let Ok(owner_j) = env.new_string(type_internal.replace('/', ".")) {
+                if let Ok(val) = env.call_method(
+                    res,
+                    "mapMethodName",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[
+                        JValue::Object(ns.as_ref()),
+                        JValue::Object(&owner_j.into()),
+                        JValue::Object(meth.as_ref()),
+                        JValue::Object(dsc.as_ref()),
+                    ],
+                ) {
+                    if let Ok(obj) = val.l() {
+                        if let Ok(jstr) = env.get_string(&JString::from(obj)) {
+                            let s: String = jstr.into();
+                            if s != method_name {
+                                return Some(s);
+                            }
+                        }
+                    }
+                } else {
+                    let _ = env.exception_clear();
+                }
+            }
+        }
     }
     None
 }
@@ -361,42 +438,47 @@ fn resolve_field_via_loader(
     let inter_owner = remap_class(env, owner_norm).into_owned();
     let inter_desc = core_remap_desc(desc, &mappings.class_map);
 
-    let fl_cls = env.find_class("net/fabricmc/loader/api/FabricLoader").ok()?;
-    let loader = env
-        .call_static_method(fl_cls, "getInstance", "()Lnet/fabricmc/loader/api/FabricLoader;", &[])
-        .ok()?
-        .l()
-        .ok()?;
-    let resolver = env
-        .call_method(&loader, "getMappingResolver", "()Lnet/fabricmc/loader/api/MappingResolver;", &[])
-        .ok()?
-        .l()
-        .ok()?;
+    let resolver = mapping_resolver_instance(env);
+    let ns_j = resolver.as_ref().and_then(|_| env.new_string("named").ok());
+    let field_j = resolver.as_ref().and_then(|_| env.new_string(field_name).ok());
+    let desc_j = resolver.as_ref().and_then(|_| env.new_string(&inter_desc).ok());
 
-    let ns_j = env.new_string("named").ok()?;
-    let owner_j = env.new_string(inter_owner.replace('/', ".")).ok()?;
-    let field_j = env.new_string(field_name).ok()?;
-    let desc_j = env.new_string(&inter_desc).ok()?;
+    for type_internal in collect_supertypes_bfs(env, &inter_owner, 64) {
+        if let Some(hit) = mappings
+            .field_map
+            .get(&(type_internal.clone(), field_name.to_string()))
+        {
+            return Some(hit.clone());
+        }
 
-    if let Ok(val) = env.call_method(
-        &resolver,
-        "mapFieldName",
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-        &[
-            JValue::Object(&ns_j.into()),
-            JValue::Object(&owner_j.into()),
-            JValue::Object(&field_j.into()),
-            JValue::Object(&desc_j.into()),
-        ],
-    ) {
-        if let Ok(obj) = val.l() {
-            let s: String = env.get_string(&JString::from(obj)).ok()?.into();
-            if s != field_name {
-                return Some(s);
+        if let (Some(res), Some(ns), Some(fld), Some(dsc)) =
+            (resolver.as_ref(), ns_j.as_ref(), field_j.as_ref(), desc_j.as_ref())
+        {
+            if let Ok(owner_j) = env.new_string(type_internal.replace('/', ".")) {
+                if let Ok(val) = env.call_method(
+                    res,
+                    "mapFieldName",
+                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[
+                        JValue::Object(ns.as_ref()),
+                        JValue::Object(&owner_j.into()),
+                        JValue::Object(fld.as_ref()),
+                        JValue::Object(dsc.as_ref()),
+                    ],
+                ) {
+                    if let Ok(obj) = val.l() {
+                        if let Ok(jstr) = env.get_string(&JString::from(obj)) {
+                            let s: String = jstr.into();
+                            if s != field_name {
+                                return Some(s);
+                            }
+                        }
+                    }
+                } else {
+                    let _ = env.exception_clear();
+                }
             }
         }
-    } else {
-        let _ = env.exception_clear();
     }
     None
 }

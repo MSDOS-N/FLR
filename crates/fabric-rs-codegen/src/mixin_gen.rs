@@ -1,8 +1,8 @@
 //! SpongePowered Mixin `.class`, `MixinTrampolines.class`, JSON config, and refmap generators.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use fabric_rs_core::descriptor::{JvmType, MethodDescriptor};
+use fabric_rs_core::descriptor::{remap_descriptor, JvmType, MethodDescriptor};
 use fabric_rs_core::index::SdkIndex;
 use fabric_rs_core::manifest::{FabricInjectorConfig, FabricMixinsJson};
 use fabric_rs_core::metadata::{MixinMeta, MixinMethodKind, MixinMethodMeta};
@@ -17,11 +17,93 @@ pub fn mixin_trampoline_class(clean_id: &str) -> String {
     format!("dev/fabricrs/mod_{clean_id}/MixinTrampolines")
 }
 
+fn build_class_map(index: Option<&SdkIndex>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Some(idx) = index {
+        if idx.is_obfuscated {
+            for (named, entry) in &idx.classes {
+                if named != &entry.runtime_name {
+                    map.insert(named.clone(), entry.runtime_name.clone());
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Remaps an `@At(target = ...)` JVM reference (`Lowner;member(desc)ret` or `Lowner;field:desc`)
+/// via `SdkIndex` and class map for obfuscated Minecraft targets.
+fn remap_at_target(
+    raw_target: &str,
+    index: Option<&SdkIndex>,
+    class_map: &HashMap<String, String>,
+) -> String {
+    let trimmed = raw_target.trim();
+    let Some(idx) = index else {
+        return trimmed.to_string();
+    };
+    if !idx.is_obfuscated {
+        return trimmed.to_string();
+    }
+
+    if let Some((owner_raw, member_raw)) = trimmed.split_once(';') {
+        let owner_named = owner_raw
+            .strip_prefix('L')
+            .unwrap_or(owner_raw)
+            .replace('.', "/");
+        let owner_rt = idx
+            .find_class(&owner_named)
+            .map(|c| c.runtime_name.clone())
+            .unwrap_or_else(|| class_map.get(&owner_named).cloned().unwrap_or(owner_named.clone()));
+
+        if let Some(paren) = member_raw.find('(') {
+            let m_name = &member_raw[..paren];
+            let m_desc = &member_raw[paren..];
+            if let Some((_, m)) = idx.resolve_method(&owner_named, m_name, Some(m_desc)) {
+                return format!("L{owner_rt};{}{}", m.runtime_name, m.runtime_descriptor);
+            }
+            let rt_desc = remap_descriptor(m_desc, class_map);
+            return format!("L{owner_rt};{m_name}{rt_desc}");
+        }
+
+        if let Some((f_name, f_desc)) = member_raw.split_once(':') {
+            if let Some((_, f)) = idx.resolve_field(&owner_named, f_name) {
+                let rt_desc = if !f.runtime_descriptor.is_empty() {
+                    f.runtime_descriptor.clone()
+                } else if !f.descriptor.is_empty() {
+                    remap_descriptor(&f.descriptor, class_map)
+                } else {
+                    remap_descriptor(f_desc, class_map)
+                };
+                return format!("L{owner_rt};{}:{rt_desc}", f.runtime_name);
+            }
+            let rt_desc = remap_descriptor(f_desc, class_map);
+            return format!("L{owner_rt};{f_name}:{rt_desc}");
+        }
+
+        return format!("L{owner_rt};{member_raw}");
+    }
+
+    if trimmed.starts_with('L') && trimmed.ends_with(';') {
+        return remap_descriptor(trimmed, class_map);
+    }
+
+    let as_internal = trimmed.replace('.', "/");
+    if let Some(cls) = idx.find_class(&as_internal) {
+        return cls.runtime_name.clone();
+    }
+    class_map
+        .get(&as_internal)
+        .cloned()
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
 /// Parses `"methodName(desc)"` or `"methodName"` (resolving descriptor via `SdkIndex` if omitted).
 fn resolve_target_method(
     target_class: &str,
     method: &MixinMethodMeta,
     index: Option<&SdkIndex>,
+    class_map: &HashMap<String, String>,
 ) -> (String, String, bool) {
     let raw = method.target_method.trim();
     let (named_method, named_desc) = if let Some(paren) = raw.find('(') {
@@ -45,6 +127,9 @@ fn resolve_target_method(
                 return (m.runtime_name.clone(), m.runtime_descriptor.clone(), is_static);
             }
             return (named_method, named_desc, is_static);
+        }
+        if idx.is_obfuscated {
+            return (named_method, remap_descriptor(&named_desc, class_map), false);
         }
     }
 
@@ -188,10 +273,11 @@ pub fn generate_mixin_class(
     }
 
     let mut class_refmap = BTreeMap::new();
+    let class_map = build_class_map(index);
 
     for m in &mixin.methods {
         let (rt_method, rt_desc, is_target_static) =
-            resolve_target_method(&target_named_internal, m, index);
+            resolve_target_method(&target_named_internal, m, index, &class_map);
 
         let full_named_target = if m.target_method.contains('(') {
             m.target_method.clone()
@@ -214,7 +300,11 @@ pub fn generate_mixin_class(
 
         let mut at_pairs = vec![("value".to_string(), ElementValue::String(m.at.clone()))];
         if let Some(ref target_val) = m.at_value {
-            at_pairs.push(("target".to_string(), ElementValue::String(target_val.clone())));
+            let remapped_at = remap_at_target(target_val, index, &class_map);
+            if is_obfuscated && remapped_at != *target_val {
+                class_refmap.insert(target_val.clone(), remapped_at.clone());
+            }
+            at_pairs.push(("target".to_string(), ElementValue::String(remapped_at)));
         }
         let at_ann = Annotation {
             type_descriptor: "Lorg/spongepowered/asm/mixin/injection/At;".to_string(),
@@ -501,7 +591,15 @@ pub fn generate_mixin_class(
                             f.name.clone()
                         }
                     })
-                    .unwrap_or(field_named);
+                    .unwrap_or_else(|| field_named.clone());
+                let acc_desc_rt = if is_obfuscated {
+                    remap_descriptor(&m.target_desc, &class_map)
+                } else {
+                    m.target_desc.clone()
+                };
+                if is_obfuscated {
+                    class_refmap.insert(field_named.clone(), field_rt.clone());
+                }
                 let ann = Annotation {
                     type_descriptor: "Lorg/spongepowered/asm/mixin/gen/Accessor;".to_string(),
                     element_value_pairs: vec![
@@ -512,7 +610,7 @@ pub fn generate_mixin_class(
                 cw.add_method(MethodWriter {
                     access_flags: ACC_PUBLIC | ACC_ABSTRACT,
                     name: m.rust_fn_name.clone(),
-                    descriptor: m.target_desc.clone(),
+                    descriptor: acc_desc_rt,
                     code: None,
                     annotations: vec![ann],
                 });
