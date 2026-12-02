@@ -282,7 +282,10 @@ impl InteractionResult {
             if let Ok(val) = ctx.env.get_static_field(&cls, &*mapped_field, &mapped_desc) {
                 return Ok(val.l()?);
             }
-            let _ = ctx.env.exception_clear();
+            crate::mappings::debug_log_and_clear_exception(
+                &mut ctx.env,
+                "InteractionResult::to_java",
+            );
         }
         Err(FabricError::Mapping(format!(
             "Failed to resolve InteractionResult.{field}"
@@ -602,9 +605,7 @@ pub struct BlockState<'local>(JObject<'local>);
 
 impl<'local> BlockState<'local> {
     pub fn into_jobject(self) -> JObject<'local> {
-        let raw = self.0.as_raw();
-        std::mem::forget(self);
-        unsafe { JObject::from_raw(raw) }
+        self.0
     }
 
     pub fn clone_ref(&self, ctx: &mut JvmContext<'local>) -> Result<Self, FabricError> {
@@ -856,9 +857,7 @@ pub struct ItemStack<'local>(JObject<'local>);
 
 impl<'local> ItemStack<'local> {
     pub fn into_jobject(self) -> JObject<'local> {
-        let raw = self.0.as_raw();
-        std::mem::forget(self);
-        unsafe { JObject::from_raw(raw) }
+        self.0
     }
 
     pub fn new(
@@ -1044,13 +1043,28 @@ impl<'local> ItemStack<'local> {
         a: &ItemStack<'local>,
         b: &ItemStack<'local>,
     ) -> Result<bool, FabricError> {
-        static SAME: OnceLock<CachedStaticMethodId> = OnceLock::new();
-        Ok(call_static_method_cached(
-            &SAME,
+        static HAS_COMPONENTS_FN: OnceLock<bool> = OnceLock::new();
+        static SAME_COMPONENTS: OnceLock<CachedStaticMethodId> = OnceLock::new();
+        static SAME_TAGS: OnceLock<CachedStaticMethodId> = OnceLock::new();
+        const DESC: &str = "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)Z";
+        let use_components = crate::jni_cache::has_static_method_cached(
+            &HAS_COMPONENTS_FN,
             &mut ctx.env,
             "net/minecraft/world/item/ItemStack",
             "isSameItemSameComponents",
-            "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)Z",
+            DESC,
+        );
+        let (cell, name) = if use_components {
+            (&SAME_COMPONENTS, "isSameItemSameComponents")
+        } else {
+            (&SAME_TAGS, "isSameItemSameTags")
+        };
+        Ok(call_static_method_cached(
+            cell,
+            &mut ctx.env,
+            "net/minecraft/world/item/ItemStack",
+            name,
+            DESC,
             &[JValue::Object(&a.0), JValue::Object(&b.0)],
         )?
         .z()?)
@@ -1229,10 +1243,8 @@ impl<'local> ItemEntity<'local> {
     }
 
     pub fn position(&self, ctx: &mut JvmContext<'local>) -> Result<(f64, f64, f64), FabricError> {
-        let e = Entity(unsafe { JObject::from_raw(self.0.as_raw()) });
-        let r = (e.get_x(ctx)?, e.get_y(ctx)?, e.get_z(ctx)?);
-        std::mem::forget(e);
-        Ok(r)
+        let e = ctx.borrow::<Entity>(&self.0);
+        Ok((e.get_x(ctx)?, e.get_y(ctx)?, e.get_z(ctx)?))
     }
 }
 
@@ -1367,12 +1379,20 @@ impl<'local> Level<'local> {
         block: &Block<'local>,
         delay: i32,
     ) -> Result<(), FabricError> {
+        static HAS_SCHED_ACCESS: OnceLock<bool> = OnceLock::new();
         static SCHED: OnceLock<CachedMethodId> = OnceLock::new();
+        let owner = if *HAS_SCHED_ACCESS
+            .get_or_init(|| ctx.has_class("net/minecraft/world/level/ScheduledTickAccess"))
+        {
+            "net/minecraft/world/level/ScheduledTickAccess"
+        } else {
+            "net/minecraft/world/level/LevelAccessor"
+        };
         call_method_cached(
             &SCHED,
             &mut ctx.env,
             &self.0,
-            "net/minecraft/world/level/ScheduledTickAccess",
+            owner,
             "scheduleTick",
             "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;I)V",
             &[
@@ -1586,16 +1606,12 @@ impl<'local> Level<'local> {
         Ok(())
     }
 
-    pub fn get_entities_in_aabb(
+    fn query_entities_in_aabb_list(
         &self,
         ctx: &mut JvmContext<'local>,
-        min_x: f64,
-        min_y: f64,
-        min_z: f64,
-        max_x: f64,
-        max_y: f64,
-        max_z: f64,
-    ) -> Result<Vec<JObject<'local>>, FabricError> {
+        min: (f64, f64, f64),
+        max: (f64, f64, f64),
+    ) -> Result<(JObject<'local>, i32), FabricError> {
         static AABB_CTOR: OnceLock<CachedMethodId> = OnceLock::new();
         let aabb = new_object_cached(
             &AABB_CTOR,
@@ -1603,12 +1619,12 @@ impl<'local> Level<'local> {
             "net/minecraft/world/phys/AABB",
             "(DDDDDD)V",
             &[
-                JValue::Double(min_x),
-                JValue::Double(min_y),
-                JValue::Double(min_z),
-                JValue::Double(max_x),
-                JValue::Double(max_y),
-                JValue::Double(max_z),
+                JValue::Double(min.0),
+                JValue::Double(min.1),
+                JValue::Double(min.2),
+                JValue::Double(max.0),
+                JValue::Double(max.1),
+                JValue::Double(max.2),
             ],
         )?;
         static GET_ENTS: OnceLock<CachedMethodId> = OnceLock::new();
@@ -1623,8 +1639,25 @@ impl<'local> Level<'local> {
         )?
         .l()?;
         static SIZE_MID: OnceLock<CachedMethodId> = OnceLock::new();
+        let size =
+            call_method_cached(&SIZE_MID, &mut ctx.env, &list, "java/util/List", "size", "()I", &[])?
+                .i()?;
+        Ok((list, size))
+    }
+
+    pub fn get_entities_in_aabb(
+        &self,
+        ctx: &mut JvmContext<'local>,
+        min_x: f64,
+        min_y: f64,
+        min_z: f64,
+        max_x: f64,
+        max_y: f64,
+        max_z: f64,
+    ) -> Result<Vec<JObject<'local>>, FabricError> {
+        let (list, size) =
+            self.query_entities_in_aabb_list(ctx, (min_x, min_y, min_z), (max_x, max_y, max_z))?;
         static GET_MID: OnceLock<CachedMethodId> = OnceLock::new();
-        let size = call_method_cached(&SIZE_MID, &mut ctx.env, &list, "java/util/List", "size", "()I", &[])?.i()?;
         let mut out = Vec::with_capacity(size.max(0) as usize);
         for i in 0..size {
             let elem = call_method_cached(
@@ -1642,6 +1675,39 @@ impl<'local> Level<'local> {
         Ok(out)
     }
 
+    /// Iterate entities intersecting `[min, max]` inside a bounded per-element JNI local frame.
+    pub fn visit_entities_in_aabb<F>(
+        &self,
+        ctx: &mut JvmContext<'local>,
+        min: (f64, f64, f64),
+        max: (f64, f64, f64),
+        mut visitor: F,
+    ) -> Result<(), FabricError>
+    where
+        F: FnMut(&mut JvmContext<'_>, &Entity<'_>) -> Result<(), FabricError>,
+    {
+        let (list, size) = self.query_entities_in_aabb_list(ctx, min, max)?;
+        static GET_MID: OnceLock<CachedMethodId> = OnceLock::new();
+        for i in 0..size {
+            ctx.with_local_frame(16, |fc| {
+                let list_ref = fc.borrow_raw_obj(&list);
+                let elem = call_method_cached(
+                    &GET_MID,
+                    &mut fc.env,
+                    &list_ref,
+                    "java/util/List",
+                    "get",
+                    "(I)Ljava/lang/Object;",
+                    &[JValue::Int(i)],
+                )?
+                .l()?;
+                let entity = Entity(elem);
+                visitor(fc, &entity)
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn is_item_entity(
         &self,
         ctx: &mut JvmContext<'local>,
@@ -1649,6 +1715,35 @@ impl<'local> Level<'local> {
     ) -> Result<bool, FabricError> {
         let cls = ctx.find_class("net/minecraft/world/entity/item/ItemEntity")?;
         Ok(ctx.env.is_instance_of(entity, cls)?)
+    }
+
+    /// Spawns a client/shared particle in the level (`Level.addParticle`).
+    pub fn add_particle(
+        &self,
+        ctx: &mut JvmContext<'local>,
+        particle: &SimpleParticleType<'local>,
+        pos: (f64, f64, f64),
+        vel: (f64, f64, f64),
+    ) -> Result<(), FabricError> {
+        static MID: OnceLock<CachedMethodId> = OnceLock::new();
+        call_method_cached(
+            &MID,
+            &mut ctx.env,
+            &self.0,
+            "net/minecraft/world/level/Level",
+            "addParticle",
+            "(Lnet/minecraft/core/particles/ParticleOptions;DDDDDD)V",
+            &[
+                JValue::Object(&particle.0),
+                JValue::Double(pos.0),
+                JValue::Double(pos.1),
+                JValue::Double(pos.2),
+                JValue::Double(vel.0),
+                JValue::Double(vel.1),
+                JValue::Double(vel.2),
+            ],
+        )?;
+        Ok(())
     }
 }
 
@@ -1675,15 +1770,17 @@ impl<'local> ServerLevel<'local> {
         Level(unsafe { JObject::from_raw(self.0.as_raw()) })
     }
 
+    /// Borrow this `ServerLevel` as a `Level` without transferring JNI ownership.
+    pub fn borrow_level(&self) -> crate::runtime::Borrowed<'_, 'local, Level<'local>> {
+        crate::runtime::Borrowed::new(&self.0)
+    }
+
     pub fn get_block_state(
         &self,
         ctx: &mut JvmContext<'local>,
         pos: &BlockPos<'local>,
     ) -> Result<BlockState<'local>, FabricError> {
-        let lvl = self.as_level();
-        let res = lvl.get_block_state(ctx, pos);
-        std::mem::forget(lvl);
-        res
+        self.borrow_level().get_block_state(ctx, pos)
     }
 
     pub fn set_block(
@@ -1693,10 +1790,7 @@ impl<'local> ServerLevel<'local> {
         state: &BlockState<'local>,
         flags: i32,
     ) -> Result<bool, FabricError> {
-        let lvl = self.as_level();
-        let res = lvl.set_block(ctx, pos, state, flags);
-        std::mem::forget(lvl);
-        res
+        self.borrow_level().set_block(ctx, pos, state, flags)
     }
 
     pub fn send_item_particles(
@@ -1795,6 +1889,130 @@ impl<'local> ServerLevel<'local> {
             ],
         )?;
         Ok(())
+    }
+
+    /// Broadcasts `SimpleParticleType` particles from the server to nearby players (`ServerLevel.sendParticles`).
+    pub fn send_particles(
+        &self,
+        ctx: &mut JvmContext<'local>,
+        particle: &SimpleParticleType<'local>,
+        pos: (f64, f64, f64),
+        count: i32,
+        delta: (f64, f64, f64),
+        speed: f64,
+    ) -> Result<i32, FabricError> {
+        static SEND_P: OnceLock<CachedMethodId> = OnceLock::new();
+        Ok(call_method_cached(
+            &SEND_P,
+            &mut ctx.env,
+            &self.0,
+            "net/minecraft/server/level/ServerLevel",
+            "sendParticles",
+            "(Lnet/minecraft/core/particles/ParticleOptions;DDDIDDDD)I",
+            &[
+                JValue::Object(&particle.0),
+                JValue::Double(pos.0),
+                JValue::Double(pos.1),
+                JValue::Double(pos.2),
+                JValue::Int(count),
+                JValue::Double(delta.0),
+                JValue::Double(delta.1),
+                JValue::Double(delta.2),
+                JValue::Double(speed),
+            ],
+        )?
+        .i()?)
+    }
+}
+
+/// Wrapper for `net.minecraft.core.particles.SimpleParticleType` (implements `ParticleOptions`).
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct SimpleParticleType<'local>(pub JObject<'local>);
+
+impl<'local> AsRef<JObject<'local>> for SimpleParticleType<'local> {
+    fn as_ref(&self) -> &JObject<'local> {
+        &self.0
+    }
+}
+
+impl<'local> McObject<'local> for SimpleParticleType<'local> {
+    const JAVA_CLASS: &'static str = "net/minecraft/core/particles/SimpleParticleType";
+    fn from_jobject(obj: JObject<'local>) -> Self {
+        Self(obj)
+    }
+}
+
+/// Standard vanilla `net.minecraft.core.particles.ParticleTypes` lookups.
+pub struct ParticleTypes;
+
+impl ParticleTypes {
+    pub fn by_field<'local>(
+        ctx: &mut JvmContext<'local>,
+        field_name: &str,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        let cls_name = "net/minecraft/core/particles/ParticleTypes";
+        let desc = "Lnet/minecraft/core/particles/SimpleParticleType;";
+        let cls = ctx.find_class(cls_name)?;
+        let mf = crate::mappings::remap_field(&mut ctx.env, cls_name, field_name, desc);
+        let md = crate::mappings::remap_descriptor(&mut ctx.env, desc);
+        Ok(SimpleParticleType(
+            ctx.env.get_static_field(cls, &*mf, &md)?.l()?,
+        ))
+    }
+
+    pub fn flame<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "FLAME")
+    }
+
+    pub fn smoke<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "SMOKE")
+    }
+
+    pub fn heart<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "HEART")
+    }
+
+    pub fn crit<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "CRIT")
+    }
+
+    pub fn happy_villager<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "HAPPY_VILLAGER")
+    }
+
+    pub fn note<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "NOTE")
+    }
+
+    pub fn portal<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "PORTAL")
+    }
+
+    pub fn cloud<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "CLOUD")
+    }
+
+    pub fn soul_fire_flame<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<SimpleParticleType<'local>, FabricError> {
+        Self::by_field(ctx, "SOUL_FIRE_FLAME")
     }
 }
 
@@ -1921,7 +2139,9 @@ impl<'local> BlockPlaceContext<'local> {
         let mut out = Vec::with_capacity(len as usize);
         for i in 0..len {
             let elem = ctx.env.get_object_array_element(&arr, i)?;
-            out.push(Direction::from_java(ctx, &elem)?);
+            let dir = Direction::from_java(ctx, &elem);
+            let _ = ctx.env.delete_local_ref(elem);
+            out.push(dir?);
         }
         Ok(out)
     }
@@ -1971,9 +2191,7 @@ pub struct VoxelShape<'local>(JObject<'local>);
 
 impl<'local> VoxelShape<'local> {
     pub fn into_jobject(self) -> JObject<'local> {
-        let raw = self.0.as_raw();
-        std::mem::forget(self);
-        unsafe { JObject::from_raw(raw) }
+        self.0
     }
 
     pub fn box_shape(
@@ -2031,8 +2249,14 @@ impl<'local> VoxelShape<'local> {
         };
         let mut acc = Self::box_shape(ctx, x1, y1, z1, x2, y2, z2)?;
         for &(bx1, by1, bz1, bx2, by2, bz2) in iter {
-            let next = Self::box_shape(ctx, bx1, by1, bz1, bx2, by2, bz2)?;
-            acc = Self::or(ctx, &acc, &next)?;
+            let next_acc = Self(ctx.with_local_frame_returning_obj(8, |fc| {
+                let acc_b = fc.borrow_outer::<VoxelShape>(&acc.0);
+                let next = VoxelShape::box_shape(fc, bx1, by1, bz1, bx2, by2, bz2)?;
+                let merged = VoxelShape::or(fc, &acc_b, &next)?;
+                Ok(merged.into_jobject())
+            })?);
+            let _ = ctx.env.delete_local_ref(acc.0);
+            acc = next_acc;
         }
         Ok(acc)
     }
@@ -2226,6 +2450,29 @@ impl<'local> UseOnContext<'local> {
         Ok(ItemStack::from_jobject(obj))
     }
 }
+
+macro_rules! mc_world_obj {
+    ($name:ident, $java_cls:expr) => {
+        impl<'local> AsRef<JObject<'local>> for $name<'local> {
+            fn as_ref(&self) -> &JObject<'local> {
+                &self.0
+            }
+        }
+
+        impl<'local> McObject<'local> for $name<'local> {
+            const JAVA_CLASS: &'static str = $java_cls;
+            fn from_jobject(obj: JObject<'local>) -> Self {
+                Self(obj)
+            }
+        }
+    };
+}
+
+mc_world_obj!(FluidState, "net/minecraft/world/level/material/FluidState");
+mc_world_obj!(ItemEntity, "net/minecraft/world/entity/item/ItemEntity");
+mc_world_obj!(BlockPlaceContext, "net/minecraft/world/item/context/BlockPlaceContext");
+mc_world_obj!(BlockHitResult, "net/minecraft/world/phys/BlockHitResult");
+mc_world_obj!(UseOnContext, "net/minecraft/world/item/context/UseOnContext");
 
 pub fn unused_ident_class_anchor(ctx: &mut JvmContext<'_>) -> &'static str {
     identifier_java_class(ctx)

@@ -7,5 +7,6 @@
 /Test_server/
 /Test_Server_1.20.1/
 /examples/create-rs-test/
+/ide/
 *.log
 *.zip

@@ -17,7 +17,7 @@ pub const DEFAULT_NAMESPACE: &str = "minecraft";
 /// or `net/minecraft/resources/ResourceLocation` on <= 1.21.x).
 pub fn identifier_java_class(ctx: &mut JvmContext<'_>) -> &'static str {
     static IDENT_CLASS: OnceLock<&'static str> = OnceLock::new();
-    *IDENT_CLASS.get_or_init(|| {
+    IDENT_CLASS.get_or_init(|| {
         if ctx.has_class("net/minecraft/resources/Identifier") {
             "net/minecraft/resources/Identifier"
         } else {
@@ -62,36 +62,38 @@ impl Identifier {
         let ns_j = ctx.new_string(&self.namespace)?;
         let path_j = ctx.new_string(&self.path)?;
 
-        // Try `fromNamespaceAndPath(String, String)` first (1.21+ & 26.3), fallback `tryBuild` (1.20.x)
+        // Try `fromNamespaceAndPath(String, String)` on 1.21+/26.3, otherwise `tryBuild` (1.20.x).
+        static HAS_FROM_NS_PATH: OnceLock<bool> = OnceLock::new();
         static FROM_NS_PATH: OnceLock<CachedStaticMethodId> = OnceLock::new();
         static TRY_BUILD: OnceLock<CachedStaticMethodId> = OnceLock::new();
         let ret_desc = format!("(Ljava/lang/String;Ljava/lang/String;)L{cls_name};");
-        match call_static_method_cached(
-            &FROM_NS_PATH,
+        let use_from_ns = crate::jni_cache::has_static_method_cached(
+            &HAS_FROM_NS_PATH,
             &mut ctx.env,
             cls_name,
             "fromNamespaceAndPath",
             &ret_desc,
-            &[JValue::Object(&ns_j.into()), JValue::Object(&path_j.into())],
-        ) {
-            Ok(v) => Ok(v.l()?),
-            Err(_) => {
-                let _ = ctx.env.exception_clear();
-                let ns_j2 = ctx.new_string(&self.namespace)?;
-                let path_j2 = ctx.new_string(&self.path)?;
-                let v = call_static_method_cached(
-                    &TRY_BUILD,
-                    &mut ctx.env,
-                    cls_name,
-                    "tryBuild",
-                    &ret_desc,
-                    &[
-                        JValue::Object(&ns_j2.into()),
-                        JValue::Object(&path_j2.into()),
-                    ],
-                )?;
-                Ok(v.l()?)
-            }
+        );
+        if use_from_ns {
+            let v = call_static_method_cached(
+                &FROM_NS_PATH,
+                &mut ctx.env,
+                cls_name,
+                "fromNamespaceAndPath",
+                &ret_desc,
+                &[JValue::Object(&ns_j.into()), JValue::Object(&path_j.into())],
+            )?;
+            Ok(v.l()?)
+        } else {
+            let v = call_static_method_cached(
+                &TRY_BUILD,
+                &mut ctx.env,
+                cls_name,
+                "tryBuild",
+                &ret_desc,
+                &[JValue::Object(&ns_j.into()), JValue::Object(&path_j.into())],
+            )?;
+            Ok(v.l()?)
         }
     }
 

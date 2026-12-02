@@ -1,0 +1,21 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "ide_full_test:item/plasma_ingot"
+  },
+  "elements": [
+    {
+      "name": "ingot_bar",
+      "from": [4, 4, 6],
+      "to": [12, 8, 10],
+      "faces": {
+        "north": { "uv": [4, 4, 12, 8], "texture": "#layer0" },
+        "east": { "uv": [6, 4, 10, 8], "texture": "#layer0" },
+        "south": { "uv": [4, 4, 12, 8], "texture": "#layer0" },
+        "west": { "uv": [6, 4, 10, 8], "texture": "#layer0" },
+        "up": { "uv": [4, 6, 12, 10], "texture": "#layer0" },
+        "down": { "uv": [4, 6, 12, 10], "texture": "#layer0" }
+      }
+    }
+  ]
+}

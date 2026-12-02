@@ -1,5 +1,14 @@
 //! Panic and [`FabricError`] boundary guards that convert Rust failures into Java `RuntimeException`s
 //! before returning across JNI.
+//!
+//! # Unwind & Poison Safety Contract
+//!
+//! [`catch_and_throw_unit`] and [`catch_and_throw_obj`] wrap callbacks with
+//! [`std::panic::AssertUnwindSafe`] so unwinding never crosses the `extern "system"` FFI ABI
+//! boundary (which is immediate UB in Rust). If a callback panics while holding a `std::sync::Mutex`
+//! or `RwLock` (or mutating shared state), standard Rust poisoning remains active for subsequent
+//! Java -> Rust calls; mods should avoid catching panics to keep shared locks unlocked across
+//! partial mutations, and prefer returning `Err(FabricError::...)` for recoverable errors.
 
 use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,6 +35,11 @@ fn throw_if_not_pending(env: &mut JNIEnv, msg: &str) {
     }
 }
 
+fn handle_outcome_error(env: &mut JNIEnv, err_msg: String) {
+    eprintln!("{err_msg}");
+    throw_if_not_pending(env, &err_msg);
+}
+
 /// Runs a `Result<(), FabricError>` closure across an FFI boundary, catching Rust panics and errors cleanly.
 pub fn catch_and_throw_unit<F>(env: &mut JNIEnv, f: F)
 where
@@ -39,16 +53,11 @@ where
 
     match outcome {
         Ok(Ok(())) => {}
-        Ok(Err(err)) => {
-            let msg = format!("[fabric-rs] {err}");
-            eprintln!("{msg}");
-            throw_if_not_pending(env, &msg);
-        }
-        Err(payload) => {
-            let msg = format!("[fabric-rs] Rust panic: {}", format_panic_payload(payload));
-            eprintln!("{msg}");
-            throw_if_not_pending(env, &msg);
-        }
+        Ok(Err(err)) => handle_outcome_error(env, format!("[fabric-rs] {err}")),
+        Err(payload) => handle_outcome_error(
+            env,
+            format!("[fabric-rs] Rust panic (shared mutexes touched before panic may be poisoned): {}", format_panic_payload(payload)),
+        ),
     }
 }
 
@@ -66,16 +75,29 @@ where
     match outcome {
         Ok(Ok(obj)) => obj.into_raw(),
         Ok(Err(err)) => {
-            let msg = format!("[fabric-rs] {err}");
-            eprintln!("{msg}");
-            throw_if_not_pending(env, &msg);
+            handle_outcome_error(env, format!("[fabric-rs] {err}"));
             std::ptr::null_mut()
         }
         Err(payload) => {
-            let msg = format!("[fabric-rs] Rust panic: {}", format_panic_payload(payload));
-            eprintln!("{msg}");
-            throw_if_not_pending(env, &msg);
+            handle_outcome_error(
+                env,
+                format!("[fabric-rs] Rust panic (shared mutexes touched before panic may be poisoned): {}", format_panic_payload(payload)),
+            );
             std::ptr::null_mut()
         }
+    }
+}
+
+/// Runs a background cleanup routine (such as `NativeBridge.nativeDropClosure` on JVM `Cleaner`)
+/// without allowing Rust panics to unwind across FFI.
+pub fn catch_unwind_cleanup<F>(label: &str, f: F)
+where
+    F: FnOnce(),
+{
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+        eprintln!(
+            "[fabric-rs] Panic during {label}: {}",
+            format_panic_payload(payload)
+        );
     }
 }

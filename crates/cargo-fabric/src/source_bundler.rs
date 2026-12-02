@@ -46,12 +46,11 @@ fn copy_crate_sources_to_zip<W: Write + std::io::Seek>(
         if path.is_file() {
             let zip_path = format!("{zip_prefix}/{rel_str}");
             zip.start_file(&zip_path, options).map_err(|e| e.to_string())?;
-            if rel_str == "Cargo.toml" {
-                if let Some(custom) = rewritten_cargo_toml {
+            if rel_str == "Cargo.toml"
+                && let Some(custom) = rewritten_cargo_toml {
                     zip.write_all(custom.as_bytes()).map_err(|e| e.to_string())?;
                     continue;
                 }
-            }
             let bytes = fs::read(path).map_err(|e| e.to_string())?;
             zip.write_all(&bytes).map_err(|e| e.to_string())?;
         }
@@ -124,11 +123,10 @@ fn rewrite_cargo_toml_standalone(
                             }
                         }
                     }
-                    if tbl.contains_key("path") {
-                        if let Some(new_rel) = dep_rewrite_map.get(&dep_name) {
+                    if tbl.contains_key("path")
+                        && let Some(new_rel) = dep_rewrite_map.get(&dep_name) {
                             tbl.insert("path".to_string(), toml::Value::String(new_rel.clone()));
                         }
-                    }
                 }
                 deps_tbl.insert(dep_name, val);
             }
@@ -151,15 +149,12 @@ fn find_workspace_toml(start_dir: &Path) -> Option<toml::Value> {
     let mut cur = Some(start_dir);
     while let Some(dir) = cur {
         let candidate = dir.join("Cargo.toml");
-        if candidate.is_file() {
-            if let Ok(txt) = fs::read_to_string(&candidate) {
-                if let Ok(val) = toml::from_str::<toml::Value>(&txt) {
-                    if val.get("workspace").is_some() {
+        if candidate.is_file()
+            && let Ok(txt) = fs::read_to_string(&candidate)
+                && let Ok(val) = toml::from_str::<toml::Value>(&txt)
+                    && val.get("workspace").is_some() {
                         return Some(val);
                     }
-                }
-            }
-        }
         cur = dir.parent();
     }
     None

@@ -24,7 +24,10 @@ use zip::ZipWriter;
 
 use crate::builder::BuiltBinary;
 use crate::source_bundler::embed_source_fallback;
-use crate::tree_shaker::{build_tree_shaken_mappings_bin, extract_metadata_from_binary};
+use crate::tree_shaker::{
+    build_tree_shaken_mappings_bin, extract_metadata_from_binary, validate_sdk_metadata,
+};
+use crate::{CliReporter, ToolchainEvent, ToolchainReporter};
 
 fn copy_dir_recursive<W: Write + std::io::Seek>(
     zip: &mut ZipWriter<W>,
@@ -47,6 +50,7 @@ fn copy_dir_recursive<W: Write + std::io::Seek>(
 
 /// Packages compiled native binaries, ONLY required `.class` handlers, `fabric.mod.json`,
 /// optional mixins/access wideners/mappings, optional source fallback, and resources into a `.jar`.
+#[allow(clippy::too_many_arguments)]
 pub fn package_mod_jar(
     manifest_dir: &Path,
     pkg_name: &str,
@@ -58,12 +62,42 @@ pub fn package_mod_jar(
     output_jar: &Path,
     source_fallback_override: Option<SourceFallbackMode>,
 ) -> Result<(), String> {
+    package_mod_jar_with_reporter(
+        manifest_dir,
+        pkg_name,
+        manifest,
+        binaries,
+        sdk_index,
+        sdk_index_path,
+        mappings,
+        output_jar,
+        source_fallback_override,
+        &CliReporter,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn package_mod_jar_with_reporter(
+    manifest_dir: &Path,
+    pkg_name: &str,
+    manifest: &FabricManifest,
+    binaries: &[BuiltBinary],
+    sdk_index: &SdkIndex,
+    sdk_index_path: &Path,
+    mappings: Option<&TinyMappings>,
+    output_jar: &Path,
+    source_fallback_override: Option<SourceFallbackMode>,
+    reporter: &dyn ToolchainReporter,
+) -> Result<(), String> {
     let primary = binaries
         .first()
         .ok_or_else(|| "At least one compiled binary is required".to_string())?;
     let primary_bytes = fs::read(&primary.path)
         .map_err(|e| format!("Failed to read {}: {e}", primary.path.display()))?;
     let meta = extract_metadata_from_binary(&primary_bytes);
+    if let Some(warning) = validate_sdk_metadata(&meta, env!("CARGO_PKG_VERSION"))? {
+        reporter.emit(ToolchainEvent::Warning(warning));
+    }
 
     let clean_id = manifest.clean_id();
     let lib_stem = pkg_name.replace('-', "_");
@@ -265,20 +299,21 @@ pub fn package_mod_jar(
     zip.write_all(&mod_json_bytes).map_err(|e| e.to_string())?;
 
     // 7. Tree-shaken mappings — emitted ONLY when target MC uses obfuscated Intermediary
-    if sdk_index.is_obfuscated {
-        if let Some(full_map) = mappings {
+    if sdk_index.is_obfuscated
+        && let Some(full_map) = mappings {
             let (retained, map_bytes) =
                 build_tree_shaken_mappings_bin(full_map, &primary_bytes, &meta, Some(sdk_index))?;
-            println!(
-                ">>> [packager] Bundled tree-shaken mappings: {} classes ({} bytes)",
-                retained,
-                map_bytes.len()
-            );
+            reporter.emit(ToolchainEvent::StageStarted {
+                stage: "packager".into(),
+                detail: format!(
+                    "Bundled tree-shaken mappings: {retained} classes ({} bytes)",
+                    map_bytes.len()
+                ),
+            });
             zip.start_file("fabric_rs_mappings.bin", options)
                 .map_err(|e| e.to_string())?;
             zip.write_all(&map_bytes).map_err(|e| e.to_string())?;
         }
-    }
 
     // 8. Native binaries under META-INF/natives/<platform>/<libname>
     for bin in binaries {
@@ -308,8 +343,8 @@ pub fn package_mod_jar(
                 let ns = ns_entry.file_name().to_string_lossy().to_string();
                 let models_item = ns_entry.path().join("models").join("item");
                 let items_dir = ns_entry.path().join("items");
-                if models_item.is_dir() {
-                    if let Ok(models) = fs::read_dir(&models_item) {
+                if models_item.is_dir()
+                    && let Ok(models) = fs::read_dir(&models_item) {
                         for m in models.flatten() {
                             let mp = m.path();
                             if mp.extension().and_then(|s| s.to_str()) == Some("json") {
@@ -326,7 +361,6 @@ pub fn package_mod_jar(
                             }
                         }
                     }
-                }
             }
         }
     }

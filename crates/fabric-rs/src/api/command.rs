@@ -326,9 +326,8 @@ impl<'local> ArgumentBuilder<'local> {
     {
         let closure = obj_closure(move |env, args| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
-            let cmd_ctx = CommandContext::from_jobject(unsafe { JObject::from_raw(args[0].as_raw()) });
-            let code = handler(&mut inner, &cmd_ctx);
-            std::mem::forget(cmd_ctx);
+            let cmd_ctx = inner.borrow::<CommandContext>(&args[0]);
+            let code = handler(&mut inner, &cmd_ctx)?;
             let int_cls = inner.env.find_class("java/lang/Integer")?;
             let boxed = inner
                 .env
@@ -336,7 +335,7 @@ impl<'local> ArgumentBuilder<'local> {
                     int_cls,
                     "valueOf",
                     "(I)Ljava/lang/Integer;",
-                    &[JValue::Int(code?)],
+                    &[JValue::Int(code)],
                 )?
                 .l()?;
             Ok(boxed)
@@ -367,9 +366,8 @@ impl<'local> ArgumentBuilder<'local> {
     {
         let closure = obj_closure(move |env, args| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
-            let src = CommandSourceStack::from_jobject(unsafe { JObject::from_raw(args[0].as_raw()) });
-            let ok = pred(&mut inner, &src);
-            std::mem::forget(src);
+            let src = inner.borrow::<CommandSourceStack>(&args[0]);
+            let ok = pred(&mut inner, &src)?;
             let bool_cls = inner.env.find_class("java/lang/Boolean")?;
             let boxed = inner
                 .env
@@ -377,7 +375,7 @@ impl<'local> ArgumentBuilder<'local> {
                     bool_cls,
                     "valueOf",
                     "(Z)Ljava/lang/Boolean;",
-                    &[JValue::Bool(u8::from(ok?))],
+                    &[JValue::Bool(u8::from(ok))],
                 )?
                 .l()?;
             Ok(boxed)
@@ -666,14 +664,16 @@ impl CommandRegistrationCallback {
     {
         let closure = void_closure(move |env: &mut JNIEnv, args: &[JObject]| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
-            let disp = CommandDispatcher(unsafe { JObject::from_raw(args[0].as_raw()) });
-            let bctx = CommandBuildContext(unsafe { JObject::from_raw(args[1].as_raw()) });
-            let sel = CommandSelection(unsafe { JObject::from_raw(args[2].as_raw()) });
-            let r = f(&mut inner, &disp, &bctx, &sel);
-            std::mem::forget(disp);
-            std::mem::forget(bctx);
-            std::mem::forget(sel);
-            r
+            let disp = std::mem::ManuallyDrop::new(CommandDispatcher(unsafe {
+                JObject::from_raw(args[0].as_raw())
+            }));
+            let bctx = std::mem::ManuallyDrop::new(CommandBuildContext(unsafe {
+                JObject::from_raw(args[1].as_raw())
+            }));
+            let sel = std::mem::ManuallyDrop::new(CommandSelection(unsafe {
+                JObject::from_raw(args[2].as_raw())
+            }));
+            f(&mut inner, &disp, &bctx, &sel)
         });
         register_static_fabric_event(
             &mut ctx.env,
@@ -699,12 +699,13 @@ impl CommandRegistrationCallback {
         }
         let closure = void_closure(move |env: &mut JNIEnv, args: &[JObject]| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
-            let disp = CommandDispatcher(unsafe { JObject::from_raw(args[0].as_raw()) });
-            let bctx = CommandBuildContext(unsafe { JObject::from_raw(args[1].as_raw()) });
-            let r = f(&mut inner, &disp, &bctx);
-            std::mem::forget(disp);
-            std::mem::forget(bctx);
-            r
+            let disp = std::mem::ManuallyDrop::new(CommandDispatcher(unsafe {
+                JObject::from_raw(args[0].as_raw())
+            }));
+            let bctx = std::mem::ManuallyDrop::new(CommandBuildContext(unsafe {
+                JObject::from_raw(args[1].as_raw())
+            }));
+            f(&mut inner, &disp, &bctx)
         });
         register_static_fabric_event(
             &mut ctx.env,

@@ -59,10 +59,12 @@ impl<'local> CreativeTabOutput<'local> {
         item: &Item<'local>,
     ) -> Result<(), FabricError> {
         let stack = crate::api::world::ItemStack::new(ctx, item, 1)?;
-        // MC 26.3 FabricCreativeModeTabOutput has prepend(ItemLike) and accept(ItemStack) / prepend(ItemStack)
+        // `CreativeModeTab$Output.accept(ItemStack)` works on both MC 1.20.x–1.21.x and 26.3+.
+        // If `accept` fails, fall back cleanly to Fabric API `prepend(ItemLike)` on either 26.3 or <=1.21.x.
         static ACCEPT_ID: OnceLock<CachedMethodId> = OnceLock::new();
-        static PREPEND_ID: OnceLock<CachedMethodId> = OnceLock::new();
-        match call_method_cached(
+        static PREPEND_MODERN_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        static PREPEND_LEGACY_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        if call_method_cached(
             &ACCEPT_ID,
             &mut ctx.env,
             &self.0,
@@ -70,22 +72,34 @@ impl<'local> CreativeTabOutput<'local> {
             "accept",
             "(Lnet/minecraft/world/item/ItemStack;)V",
             &[JValue::Object(stack.as_jobject())],
-        ) {
-            Ok(_) => Ok(()),
-            Err(_) => {
-                let _ = ctx.env.exception_clear();
-                call_method_cached(
-                    &PREPEND_ID,
-                    &mut ctx.env,
-                    &self.0,
-                    "net/fabricmc/fabric/api/creativetab/v1/FabricCreativeModeTabOutput",
-                    "prepend",
-                    "(Lnet/minecraft/world/level/ItemLike;)V",
-                    &[JValue::Object(item.as_jobject())],
-                )?;
-                Ok(())
-            }
+        )
+        .is_ok()
+        {
+            return Ok(());
         }
+        crate::mappings::debug_log_and_clear_exception(&mut ctx.env, "CreativeTabOutput::accept");
+        if ctx.has_class("net/fabricmc/fabric/api/creativetab/v1/FabricCreativeModeTabOutput") {
+            call_method_cached(
+                &PREPEND_MODERN_ID,
+                &mut ctx.env,
+                &self.0,
+                "net/fabricmc/fabric/api/creativetab/v1/FabricCreativeModeTabOutput",
+                "prepend",
+                "(Lnet/minecraft/world/level/ItemLike;)V",
+                &[JValue::Object(item.as_jobject())],
+            )?;
+        } else {
+            call_method_cached(
+                &PREPEND_LEGACY_ID,
+                &mut ctx.env,
+                &self.0,
+                "net/fabricmc/fabric/api/itemgroup/v1/FabricItemGroupEntries",
+                "prepend",
+                "(Lnet/minecraft/world/level/ItemLike;)V",
+                &[JValue::Object(item.as_jobject())],
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -106,14 +120,21 @@ impl CreativeModeTabEvents {
         let reg_key = BuiltInRegistries::key(ctx, "CREATIVE_MODE_TAB")?;
         let tab_key = ResourceKey::create(ctx, &reg_key, tab_id)?;
 
-        let (events_cls, listener_iface) = if ctx.has_class("net/fabricmc/fabric/api/creativetab/v1/CreativeModeTabEvents") {
+        static HAS_CREATIVE_TAB_EVENTS: OnceLock<bool> = OnceLock::new();
+        let is_modern = *HAS_CREATIVE_TAB_EVENTS.get_or_init(|| {
+            ctx.has_class("net/fabricmc/fabric/api/creativetab/v1/CreativeModeTabEvents")
+        });
+
+        let (events_cls, method_name, listener_iface) = if is_modern {
             (
                 "net/fabricmc/fabric/api/creativetab/v1/CreativeModeTabEvents",
+                "modifyOutputEvent",
                 "net/fabricmc/fabric/api/creativetab/v1/CreativeModeTabEvents$ModifyOutput",
             )
         } else {
             (
                 "net/fabricmc/fabric/api/itemgroup/v1/ItemGroupEvents",
+                "modifyEntriesEvent",
                 "net/fabricmc/fabric/api/itemgroup/v1/ItemGroupEvents$ModifyEntries",
             )
         };
@@ -123,33 +144,18 @@ impl CreativeModeTabEvents {
             &MOD_OUT_EVENT,
             &mut ctx.env,
             events_cls,
-            "modifyOutputEvent",
+            method_name,
             "(Lnet/minecraft/resources/ResourceKey;)Lnet/fabricmc/fabric/api/event/Event;",
             &[JValue::Object(tab_key.as_jobject())],
-        )
-        .or_else(|_| {
-            let _ = ctx.env.exception_clear();
-            let cls = ctx.find_class(events_cls)?;
-            let desc = crate::mappings::remap_descriptor(
-                &mut ctx.env,
-                "(Lnet/minecraft/resources/ResourceKey;)Lnet/fabricmc/fabric/api/event/Event;",
-            );
-            let ev = ctx.env.call_static_method(
-                cls,
-                "modifyEntriesEvent",
-                &desc,
-                &[JValue::Object(tab_key.as_jobject())],
-            )?;
-            Ok::<_, FabricError>(ev)
-        })?
+        )?
         .l()?;
 
         let closure = void_closure(move |env: &mut JNIEnv, args: &[JObject]| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
-            let output = CreativeTabOutput(unsafe { JObject::from_raw(args[0].as_raw()) });
-            let r = f(&mut inner, &output);
-            std::mem::forget(output);
-            r
+            let output = std::mem::ManuallyDrop::new(CreativeTabOutput(unsafe {
+                JObject::from_raw(args[0].as_raw())
+            }));
+            f(&mut inner, &output)
         });
 
         register_fabric_event(&mut ctx.env, &event_obj, listener_iface, closure)

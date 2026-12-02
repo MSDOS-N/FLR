@@ -1,0 +1,62 @@
+{
+  "id": "reactor_logic",
+  "title": "Reactor Logic Blueprint",
+  "nodes": [
+    {
+      "id": "n1",
+      "kind": "on_mod_init",
+      "title": "On Mod Init",
+      "pos": [40.0, 80.0],
+      "pins": [
+        { "id": "exec_out", "label": "Exec", "direction": "Output", "ty": "Exec", "default_literal": null },
+        { "id": "ctx", "label": "ctx", "direction": "Output", "ty": "JvmContext", "default_literal": null }
+      ],
+      "properties": {}
+    },
+    {
+      "id": "n2",
+      "kind": "register_item",
+      "title": "Register Plasma Ingot",
+      "pos": [300.0, 60.0],
+      "pins": [
+        { "id": "exec_in", "label": "Exec", "direction": "Input", "ty": "Exec", "default_literal": null },
+        { "id": "exec_out", "label": "Exec", "direction": "Output", "ty": "Exec", "default_literal": null }
+      ],
+      "properties": {
+        "namespace": "ide_full_test",
+        "item_id": "plasma_ingot"
+      }
+    },
+    {
+      "id": "n3",
+      "kind": "print_log",
+      "title": "Log Reactor Online",
+      "pos": [560.0, 60.0],
+      "pins": [
+        { "id": "exec_in", "label": "Exec", "direction": "Input", "ty": "Exec", "default_literal": null },
+        { "id": "exec_out", "label": "Exec", "direction": "Output", "ty": "Exec", "default_literal": null }
+      ],
+      "properties": {
+        "message": "IDE Full Test Reactor initialized!"
+      }
+    },
+    {
+      "id": "n4",
+      "kind": "custom_rust",
+      "title": "Spawn Reactor Burst",
+      "pos": [820.0, 60.0],
+      "pins": [
+        { "id": "exec_in", "label": "Exec", "direction": "Input", "ty": "Exec", "default_literal": null },
+        { "id": "exec_out", "label": "Exec", "direction": "Output", "ty": "Exec", "default_literal": null }
+      ],
+      "properties": {
+        "rust_code": "crate::custom_nodes::spawn_reactor_burst(ctx)?;"
+      }
+    }
+  ],
+  "connections": [
+    { "from_node": "n1", "from_pin": "exec_out", "to_node": "n2", "to_pin": "exec_in" },
+    { "from_node": "n2", "from_pin": "exec_out", "to_node": "n3", "to_pin": "exec_in" },
+    { "from_node": "n3", "from_pin": "exec_out", "to_node": "n4", "to_pin": "exec_in" }
+  ]
+}

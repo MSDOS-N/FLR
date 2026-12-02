@@ -19,15 +19,14 @@ pub fn mixin_trampoline_class(clean_id: &str) -> String {
 
 fn build_class_map(index: Option<&SdkIndex>) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    if let Some(idx) = index {
-        if idx.is_obfuscated {
+    if let Some(idx) = index
+        && idx.is_obfuscated {
             for (named, entry) in &idx.classes {
                 if named != &entry.runtime_name {
                     map.insert(named.clone(), entry.runtime_name.clone());
                 }
             }
         }
-    }
     map
 }
 

@@ -108,6 +108,8 @@ pub struct SubclassMethodMeta {
     pub is_static: bool,
     #[serde(default)]
     pub pass_super_handle: bool,
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -137,6 +139,9 @@ pub struct SubclassMeta {
     /// Whether instances store a `long flrHandle` field.
     #[serde(default = "default_true")]
     pub has_rust_handle: bool,
+    /// Optional JVM Generics `Signature` attribute for the generated class.
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -156,6 +161,11 @@ impl AccessWidenerRule {
     }
 }
 
+/// Binary protocol version for `FLRMET02` metadata sections and loader/bridge contracts.
+pub const FLR_PROTOCOL_VERSION: u16 = 3;
+/// Compile-time crate version of `fabric-rs-core`.
+pub const SDK_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Tagged record stored inside compiled binaries' `.flr_meta` linker section.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data")]
@@ -166,6 +176,11 @@ pub enum ModMetadataRecord {
     AccessWidener(AccessWidenerRule),
     UsesDynamicBridge,
     JavaClassRef(String),
+    /// Embedded SDK / protocol version compatibility record.
+    SdkMeta {
+        protocol_version: u16,
+        sdk_version: String,
+    },
 }
 
 impl ModMetadataRecord {
@@ -193,6 +208,8 @@ pub struct ExtractedBinaryMetadata {
     pub access_wideners: Vec<AccessWidenerRule>,
     pub uses_dynamic_bridge: bool,
     pub referenced_classes: Vec<String>,
+    pub protocol_version: Option<u16>,
+    pub sdk_version: Option<String>,
 }
 
 /// Scans raw section or binary bytes for `FLRMET02` length-prefixed JSON records.
@@ -206,8 +223,8 @@ pub fn extract_metadata_from_bytes(bytes: &[u8]) -> ExtractedBinaryMetadata {
             let len_start = offset + META_MAGIC_HEADER.len();
             let len = u32::from_le_bytes(bytes[len_start..len_start + 4].try_into().unwrap()) as usize;
             let payload_start = len_start + 4;
-            if payload_start + len <= bytes.len() && len <= 1024 * 1024 {
-                if let Ok(record) =
+            if payload_start + len <= bytes.len() && len <= 1024 * 1024
+                && let Ok(record) =
                     serde_json::from_slice::<ModMetadataRecord>(&bytes[payload_start..payload_start + len])
                 {
                     if seen_records.insert(record.clone()) {
@@ -218,12 +235,18 @@ pub fn extract_metadata_from_bytes(bytes: &[u8]) -> ExtractedBinaryMetadata {
                             ModMetadataRecord::AccessWidener(aw) => meta.access_wideners.push(aw),
                             ModMetadataRecord::UsesDynamicBridge => meta.uses_dynamic_bridge = true,
                             ModMetadataRecord::JavaClassRef(cls) => meta.referenced_classes.push(cls),
+                            ModMetadataRecord::SdkMeta {
+                                protocol_version,
+                                sdk_version,
+                            } => {
+                                meta.protocol_version = Some(protocol_version);
+                                meta.sdk_version = Some(sdk_version);
+                            }
                         }
                     }
                     offset = payload_start + len;
                     continue;
                 }
-            }
         }
         offset += 1;
     }
@@ -243,13 +266,20 @@ mod tests {
             rust_fn: "init".to_string(),
         });
         let bridge = ModMetadataRecord::UsesDynamicBridge;
+        let sdk = ModMetadataRecord::SdkMeta {
+            protocol_version: FLR_PROTOCOL_VERSION,
+            sdk_version: SDK_CORE_VERSION.to_string(),
+        };
         let mut blob = Vec::new();
         blob.extend_from_slice(&ep.encode_section_blob());
         blob.extend_from_slice(b"PADDING_BYTES");
         blob.extend_from_slice(&bridge.encode_section_blob());
+        blob.extend_from_slice(&sdk.encode_section_blob());
 
         let extracted = extract_metadata_from_bytes(&blob);
         assert_eq!(extracted.entrypoints.len(), 1);
         assert!(extracted.uses_dynamic_bridge);
+        assert_eq!(extracted.protocol_version, Some(FLR_PROTOCOL_VERSION));
+        assert_eq!(extracted.sdk_version.as_deref(), Some(SDK_CORE_VERSION));
     }
 }

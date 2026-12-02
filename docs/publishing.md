@@ -7,7 +7,7 @@ This runbook covers verifying and publishing the 5 FLR v2 workspace crates to `c
 ## Crate Naming Note
 
 Because `fabric-rs` is already registered on `crates.io` by an unrelated project, the main Rust SDK package is named **`fabric-rs-sdk`** while keeping `[lib] name = "fabric_rs"`:
-- Downstream mods specify `fabric-rs-sdk = "0.2"` in `Cargo.toml`.
+- Downstream mods specify `fabric-rs-sdk = "0.3"` in `Cargo.toml`.
 - All Rust source files import `use fabric_rs::prelude::*;` transparently.
 - Sibling crates keep clean workspace names: `fabric-rs-core`, `fabric-rs-codegen`, `fabric-rs-macros`, and `cargo-fabric`.
 

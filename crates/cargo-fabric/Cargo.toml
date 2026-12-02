@@ -1,6 +1,6 @@
 [package]
 name = "cargo-fabric"
-version.workspace = true
+version = "0.3.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -11,13 +11,17 @@ description = "Cargo build, SDK indexing, cross-compilation, and JAR packaging t
 keywords.workspace = true
 categories = ["game-development", "development-tools::cargo-plugins", "command-line-utilities"]
 
+[lib]
+name = "cargo_fabric"
+path = "src/lib.rs"
+
 [[bin]]
 name = "cargo-fabric"
 path = "src/main.rs"
 
 [dependencies]
-fabric-rs-core = { version = "0.2.3", path = "../fabric-rs-core" }
-fabric-rs-codegen = { version = "0.2.3", path = "../fabric-rs-codegen" }
+fabric-rs-core = { version = "0.3.0", path = "../fabric-rs-core" }
+fabric-rs-codegen = { version = "0.3.0", path = "../fabric-rs-codegen" }
 cargo_metadata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,3 +30,6 @@ zip.workspace = true
 object.workspace = true
 walkdir.workspace = true
 flate2.workspace = true
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--document-private-items"]

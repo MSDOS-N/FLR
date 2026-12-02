@@ -8,8 +8,8 @@ use jni::objects::{JObject, JValue};
 use crate::api::base::{identifier_java_class, Identifier, ResourceKey};
 use crate::error::FabricError;
 use crate::jni_cache::{
-    call_method_cached, call_static_method_cached, get_static_field_cached, new_object_cached,
-    CachedMethodId, CachedStaticFieldId, CachedStaticMethodId,
+    call_method_cached, call_static_method_cached, get_field_cached, get_static_field_cached,
+    new_object_cached, CachedFieldId, CachedMethodId, CachedStaticFieldId, CachedStaticMethodId,
 };
 use crate::runtime::{JvmContext, McObject};
 
@@ -33,9 +33,15 @@ impl Rarity {
             Rarity::Epic => "EPIC",
         };
         let cls = ctx.find_class("net/minecraft/world/item/Rarity")?;
-        let val = ctx
-            .env
-            .get_static_field(cls, field, "Lnet/minecraft/world/item/Rarity;")?;
+        let mapped_field = crate::mappings::remap_field(
+            &mut ctx.env,
+            "net/minecraft/world/item/Rarity",
+            field,
+            "Lnet/minecraft/world/item/Rarity;",
+        );
+        let mapped_desc =
+            crate::mappings::remap_descriptor(&mut ctx.env, "Lnet/minecraft/world/item/Rarity;");
+        let val = ctx.env.get_static_field(cls, &*mapped_field, &mapped_desc)?;
         Ok(val.l()?)
     }
 }
@@ -119,6 +125,28 @@ impl BuiltInRegistries {
         Self::get_registry(ctx, "RECIPE_SERIALIZER", "Lnet/minecraft/core/Registry;")
     }
 
+    pub fn mob_effect<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<Registry<'local>, FabricError> {
+        Self::get_registry(ctx, "MOB_EFFECT", "Lnet/minecraft/core/Registry;")
+    }
+
+    pub fn potion<'local>(ctx: &mut JvmContext<'local>) -> Result<Registry<'local>, FabricError> {
+        Self::get_registry(ctx, "POTION", "Lnet/minecraft/core/DefaultedRegistry;")
+    }
+
+    /// Returns `BuiltInRegistries.ENCHANTMENT` on MC `1.20.x`; returns [`FabricError::UnsupportedVersion`]
+    /// on MC `1.21+` / `26.x+` where enchantments moved to data-driven registries.
+    pub fn enchantment<'local>(
+        ctx: &mut JvmContext<'local>,
+    ) -> Result<Registry<'local>, FabricError> {
+        Self::get_registry(ctx, "ENCHANTMENT", "Lnet/minecraft/core/Registry;").map_err(|_| {
+            FabricError::UnsupportedVersion(
+                "BuiltInRegistries.ENCHANTMENT moved to data-driven Registries.ENCHANTMENT in MC 1.21+".to_string(),
+            )
+        })
+    }
+
     pub fn data_component_type<'local>(
         ctx: &mut JvmContext<'local>,
     ) -> Result<Registry<'local>, FabricError> {
@@ -189,31 +217,56 @@ impl<'local> Registry<'local> {
         // MC 1.21.2+/26.3 uses `getValue(Identifier)`, <= 1.21.1 used `get(ResourceLocation)`
         static GET_VALUE_ID: OnceLock<CachedMethodId> = OnceLock::new();
         static GET_LEGACY_ID: OnceLock<CachedMethodId> = OnceLock::new();
-        match call_method_cached(
-            &GET_VALUE_ID,
+        static USE_GET_VALUE: OnceLock<bool> = OnceLock::new();
+        let has_get_value = crate::jni_cache::has_method_cached(
+            &USE_GET_VALUE,
             &mut ctx.env,
-            &self.0,
             "net/minecraft/core/Registry",
             "getValue",
             &desc,
-            &[JValue::Object(&id_obj)],
-        ) {
-            Ok(v) => Ok(v.l()?),
-            Err(_) => {
-                let _ = ctx.env.exception_clear();
-                let id_obj2 = id.to_java(ctx)?;
-                let v = call_method_cached(
-                    &GET_LEGACY_ID,
-                    &mut ctx.env,
-                    &self.0,
-                    "net/minecraft/core/Registry",
-                    "get",
-                    &desc,
-                    &[JValue::Object(&id_obj2)],
-                )?;
-                Ok(v.l()?)
-            }
+        );
+        if has_get_value {
+            let v = call_method_cached(
+                &GET_VALUE_ID,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/core/Registry",
+                "getValue",
+                &desc,
+                &[JValue::Object(&id_obj)],
+            )?;
+            Ok(v.l()?)
+        } else {
+            let v = call_method_cached(
+                &GET_LEGACY_ID,
+                &mut ctx.env,
+                &self.0,
+                "net/minecraft/core/Registry",
+                "get",
+                &desc,
+                &[JValue::Object(&id_obj)],
+            )?;
+            Ok(v.l()?)
         }
+    }
+
+    /// Wraps a direct registry entry in a `net.minecraft.core.Holder<T>`.
+    pub fn wrap_as_holder(
+        &self,
+        ctx: &mut JvmContext<'local>,
+        value: &JObject<'local>,
+    ) -> Result<JObject<'local>, FabricError> {
+        static WRAP_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        Ok(call_method_cached(
+            &WRAP_ID,
+            &mut ctx.env,
+            &self.0,
+            "net/minecraft/core/Registry",
+            "wrapAsHolder",
+            "(Ljava/lang/Object;)Lnet/minecraft/core/Holder;",
+            &[JValue::Object(value)],
+        )?
+        .l()?)
     }
 
     pub fn get_item(
@@ -444,6 +497,7 @@ impl<'local> McObject<'local> for Registry<'local> {
 
 /// Builder for `net.minecraft.world.item.Item$Properties`, automatically setting `ResourceKey<Item>` on MC >= 1.21.2.
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct ItemProperties {
     pub max_stack_size: Option<i32>,
     pub max_damage: Option<i32>,
@@ -452,17 +506,6 @@ pub struct ItemProperties {
     pub block_desc_prefix: bool,
 }
 
-impl Default for ItemProperties {
-    fn default() -> Self {
-        Self {
-            max_stack_size: None,
-            max_damage: None,
-            fire_resistant: false,
-            rarity: None,
-            block_desc_prefix: false,
-        }
-    }
-}
 
 impl ItemProperties {
     pub fn new() -> Self {
@@ -500,30 +543,30 @@ impl ItemProperties {
         id: &Identifier,
     ) -> Result<JObject<'local>, FabricError> {
         const CLS: &str = "net/minecraft/world/item/Item$Properties";
-        static CTOR_ID: OnceLock<CachedMethodId> = OnceLock::new();
-        let mut props = new_object_cached(&CTOR_ID, &mut ctx.env, CLS, "()V", &[])?;
+        const FABRIC_SETTINGS_CLS: &str = "net/fabricmc/fabric/api/item/v1/FabricItemSettings";
 
-        // MC 1.21.2+ / 26.3+ requires Item$Properties.setId(ResourceKey<Item>)
+        // MC 1.21.2+ / 26.3+ requires Item$Properties.setId(ResourceKey<Item>).
+        // On older Fabric (<= 1.20.4), `FabricItemSettings extends Item$Properties` is available
+        // as an unobfuscated subclass and works interchangeably with vanilla `Item$Properties`.
         static SET_ID_METHOD: OnceLock<Option<CachedMethodId>> = OnceLock::new();
-        let set_id_opt = SET_ID_METHOD.get_or_init(|| {
-            let mapped = crate::mappings::remap_method(
-                &mut ctx.env,
-                CLS,
-                "setId",
-                "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/item/Item$Properties;",
-            );
-            let desc = crate::mappings::remap_descriptor(
-                &mut ctx.env,
-                "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/item/Item$Properties;",
-            );
-            if let Ok(c) = crate::jni_cache::find_class_mapped(&mut ctx.env, CLS) {
-                if let Ok(mid) = ctx.env.get_method_id(&c, &*mapped, &desc) {
-                    return Some(CachedMethodId(mid.into_raw() as usize));
-                }
-            }
-            let _ = ctx.env.exception_clear();
-            None
-        });
+        let set_id_opt = CachedMethodId::try_get_or_resolve(
+            &SET_ID_METHOD,
+            &mut ctx.env,
+            CLS,
+            "setId",
+            "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/item/Item$Properties;",
+        );
+
+        static HAS_FABRIC_ITEM_SETTINGS: OnceLock<bool> = OnceLock::new();
+        static FABRIC_CTOR_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        static CTOR_ID: OnceLock<CachedMethodId> = OnceLock::new();
+        let use_fabric_settings = set_id_opt.is_none()
+            && *HAS_FABRIC_ITEM_SETTINGS.get_or_init(|| ctx.has_class(FABRIC_SETTINGS_CLS));
+        let mut props = if use_fabric_settings {
+            new_object_cached(&FABRIC_CTOR_ID, &mut ctx.env, FABRIC_SETTINGS_CLS, "()V", &[])?
+        } else {
+            new_object_cached(&CTOR_ID, &mut ctx.env, CLS, "()V", &[])?
+        };
 
         if let Some(mid) = set_id_opt {
             let item_reg_key = BuiltInRegistries::key(ctx, "ITEM")?;
@@ -593,19 +636,24 @@ impl ItemProperties {
             .l()?;
         }
         if self.block_desc_prefix {
-            static BLOCK_PREFIX: OnceLock<CachedMethodId> = OnceLock::new();
-            if let Ok(v) = call_method_cached(
+            static BLOCK_PREFIX: OnceLock<Option<CachedMethodId>> = OnceLock::new();
+            let bp_sig = format!("()L{CLS};");
+            if let Some(mid) = CachedMethodId::try_get_or_resolve(
                 &BLOCK_PREFIX,
                 &mut ctx.env,
-                &props,
                 CLS,
                 "useBlockDescriptionPrefix",
-                &format!("()L{CLS};"),
-                &[],
+                &bp_sig,
             ) {
-                props = v.l()?;
-            } else {
-                let _ = ctx.env.exception_clear();
+                let raw = unsafe {
+                    ctx.env.call_method_unchecked(
+                        &props,
+                        mid.as_jmethod_id(),
+                        jni::signature::ReturnType::Object,
+                        &[],
+                    )
+                }?;
+                props = raw.l()?;
             }
         }
 
@@ -615,6 +663,7 @@ impl ItemProperties {
 
 /// Builder for `net.minecraft.world.level.block.state.BlockBehaviour$Properties`.
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct BlockProperties {
     pub destroy_time: Option<f32>,
     pub explosion_resistance: Option<f32>,
@@ -625,19 +674,6 @@ pub struct BlockProperties {
     pub map_color: Option<&'static str>,
 }
 
-impl Default for BlockProperties {
-    fn default() -> Self {
-        Self {
-            destroy_time: None,
-            explosion_resistance: None,
-            requires_tool: false,
-            no_occlusion: false,
-            force_solid_off: false,
-            sound_type: None,
-            map_color: None,
-        }
-    }
-}
 
 impl BlockProperties {
     pub fn new() -> Self {
@@ -694,25 +730,13 @@ impl BlockProperties {
 
         // MC 1.21.2+ / 26.3+ requires BlockBehaviour$Properties.setId(ResourceKey<Block>)
         static SET_ID_METHOD: OnceLock<Option<CachedMethodId>> = OnceLock::new();
-        let set_id_opt = SET_ID_METHOD.get_or_init(|| {
-            let mapped = crate::mappings::remap_method(
-                &mut ctx.env,
-                CLS,
-                "setId",
-                "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;",
-            );
-            let desc = crate::mappings::remap_descriptor(
-                &mut ctx.env,
-                "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;",
-            );
-            if let Ok(c) = crate::jni_cache::find_class_mapped(&mut ctx.env, CLS) {
-                if let Ok(mid) = ctx.env.get_method_id(&c, &*mapped, &desc) {
-                    return Some(CachedMethodId(mid.into_raw() as usize));
-                }
-            }
-            let _ = ctx.env.exception_clear();
-            None
-        });
+        let set_id_opt = CachedMethodId::try_get_or_resolve(
+            &SET_ID_METHOD,
+            &mut ctx.env,
+            CLS,
+            "setId",
+            "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;",
+        );
 
         if let Some(mid) = set_id_opt {
             let block_reg_key = BuiltInRegistries::key(ctx, "BLOCK")?;
@@ -866,6 +890,11 @@ impl<'local> BlockItem<'local> {
     pub fn as_item(&self) -> Item<'local> {
         Item(unsafe { JObject::from_raw(self.0.as_raw()) })
     }
+
+    /// Borrow this `BlockItem` as an `Item` reference without transferring JNI ownership.
+    pub fn borrow_as_item(&self) -> crate::runtime::Borrowed<'_, 'local, Item<'local>> {
+        crate::runtime::Borrowed::new(&self.0)
+    }
 }
 
 impl<'local> AsRef<JObject<'local>> for BlockItem<'local> {
@@ -1017,7 +1046,10 @@ impl<'local> SoundEvent<'local> {
                     return Ok(SoundEvent(unwrapped));
                 }
                 Err(_) => {
-                    let _ = ctx.env.exception_clear();
+                    crate::mappings::debug_log_and_clear_exception(
+                        &mut ctx.env,
+                        "SoundEvent::vanilla",
+                    );
                 }
             }
         }
@@ -1040,4 +1072,133 @@ pub fn get_vanilla_item<'local>(
         "Lnet/minecraft/world/item/Item;",
     )?;
     Ok(Item(val.l()?))
+}
+
+macro_rules! mc_simple_wrapper {
+    ($(#[$meta:meta])* $name:ident, $java_cls:expr) => {
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(Debug)]
+        pub struct $name<'local>(pub(crate) JObject<'local>);
+
+        impl<'local> AsRef<JObject<'local>> for $name<'local> {
+            fn as_ref(&self) -> &JObject<'local> {
+                &self.0
+            }
+        }
+
+        impl<'local> McObject<'local> for $name<'local> {
+            const JAVA_CLASS: &'static str = $java_cls;
+            fn from_jobject(obj: JObject<'local>) -> Self {
+                Self(obj)
+            }
+        }
+    };
+}
+
+mc_simple_wrapper!(
+    /// Wrapper for `net.minecraft.world.effect.MobEffect`.
+    MobEffect,
+    "net/minecraft/world/effect/MobEffect"
+);
+mc_simple_wrapper!(
+    /// Wrapper for `net.minecraft.world.item.alchemy.Potion`.
+    Potion,
+    "net/minecraft/world/item/alchemy/Potion"
+);
+mc_simple_wrapper!(
+    /// Wrapper for `net.minecraft.world.item.enchantment.Enchantment`.
+    Enchantment,
+    "net/minecraft/world/item/enchantment/Enchantment"
+);
+mc_simple_wrapper!(
+    /// Wrapper for `net.minecraft.world.item.crafting.RecipeType`.
+    RecipeType,
+    "net/minecraft/world/item/crafting/RecipeType"
+);
+mc_simple_wrapper!(
+    /// Wrapper for `net.minecraft.world.item.crafting.RecipeSerializer`.
+    RecipeSerializer,
+    "net/minecraft/world/item/crafting/RecipeSerializer"
+);
+
+/// Wrapper for `net.minecraft.world.effect.MobEffectInstance`.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct MobEffectInstance<'local>(pub(crate) JObject<'local>);
+
+impl<'local> MobEffectInstance<'local> {
+    const CLS: &'static str = "net/minecraft/world/effect/MobEffectInstance";
+
+    /// Constructs a [`MobEffectInstance`] adapting `Holder<MobEffect>` (`1.20.5+`/`26.3+`)
+    /// and direct `MobEffect` (`1.20.1–1.20.4`) automatically.
+    pub fn new(
+        ctx: &mut JvmContext<'local>,
+        effect: &MobEffect<'local>,
+        duration_ticks: i32,
+        amplifier: i32,
+        ambient: bool,
+        visible: bool,
+    ) -> Result<Self, FabricError> {
+        let holder = BuiltInRegistries::mob_effect(ctx)?.wrap_as_holder(ctx, &effect.0)?;
+        let obj = ctx.call_with_version_fallback(
+            "MobEffectInstance::new",
+            |c| {
+                static CTOR_HOLDER: OnceLock<CachedMethodId> = OnceLock::new();
+                new_object_cached(
+                    &CTOR_HOLDER,
+                    &mut c.env,
+                    Self::CLS,
+                    "(Lnet/minecraft/core/Holder;IIZZ)V",
+                    &[
+                        JValue::Object(&holder),
+                        JValue::Int(duration_ticks),
+                        JValue::Int(amplifier),
+                        JValue::Bool(u8::from(ambient)),
+                        JValue::Bool(u8::from(visible)),
+                    ],
+                )
+            },
+            |c| {
+                static CTOR_LEGACY: OnceLock<CachedMethodId> = OnceLock::new();
+                new_object_cached(
+                    &CTOR_LEGACY,
+                    &mut c.env,
+                    Self::CLS,
+                    "(Lnet/minecraft/world/effect/MobEffect;IIZZ)V",
+                    &[
+                        JValue::Object(&effect.0),
+                        JValue::Int(duration_ticks),
+                        JValue::Int(amplifier),
+                        JValue::Bool(u8::from(ambient)),
+                        JValue::Bool(u8::from(visible)),
+                    ],
+                )
+            },
+        )?;
+        Ok(Self(obj))
+    }
+
+    pub fn duration(&self, ctx: &mut JvmContext<'local>) -> Result<i32, FabricError> {
+        static FID: OnceLock<CachedFieldId> = OnceLock::new();
+        Ok(get_field_cached(&FID, &mut ctx.env, &self.0, Self::CLS, "duration", "I")?.i()?)
+    }
+
+    pub fn amplifier(&self, ctx: &mut JvmContext<'local>) -> Result<i32, FabricError> {
+        static FID: OnceLock<CachedFieldId> = OnceLock::new();
+        Ok(get_field_cached(&FID, &mut ctx.env, &self.0, Self::CLS, "amplifier", "I")?.i()?)
+    }
+}
+
+impl<'local> AsRef<JObject<'local>> for MobEffectInstance<'local> {
+    fn as_ref(&self) -> &JObject<'local> {
+        &self.0
+    }
+}
+
+impl<'local> McObject<'local> for MobEffectInstance<'local> {
+    const JAVA_CLASS: &'static str = "net/minecraft/world/effect/MobEffectInstance";
+    fn from_jobject(obj: JObject<'local>) -> Self {
+        Self(obj)
+    }
 }

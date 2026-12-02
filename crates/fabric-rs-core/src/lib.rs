@@ -24,6 +24,8 @@ pub mod manifest;
 pub mod metadata;
 /// Mojang ProGuard obfuscation mapping (`client_mappings.txt`) parser and Intermediary merger.
 pub mod mojmap;
+/// Reusable `.flridx` query, fuzzy search, and validation helpers.
+pub mod query;
 /// Streaming Tiny v1 and Tiny v2 mapping file parser and serializer.
 pub mod tiny;
 
@@ -32,14 +34,15 @@ pub use compact_mappings::{CompactMappings, MAPPINGS_BIN_MAGIC};
 pub use descriptor::{remap_descriptor, JvmType, MethodDescriptor};
 pub use index::{ClassEntry, FieldEntry, MethodEntry, SdkIndex, SourceOrigin};
 pub use manifest::{
-    BuildConfig, BindingsConfig, FabricManifest, FabricMixinsJson, FabricModJson,
-    SourceFallbackMode, ToolchainConfig,
+    is_wrapper_supported_mc_version, java_version_for_mc, parse_mc_version_parts,
+    parse_weekly_snapshot_year, BindingsConfig, BuildConfig, FabricManifest, FabricMixinsJson,
+    FabricModJson, SourceFallbackMode, ToolchainConfig,
 };
 pub use metadata::{
     extract_metadata_from_bytes, jni_mangle_segment, jni_symbol_name, AccessWidenerRule,
     EntrypointMeta, ExtractedBinaryMetadata, MixinMeta, MixinMethodKind, MixinMethodMeta,
     ModMetadataRecord, SubclassConstructorMeta, SubclassMeta, SubclassMethodMeta,
-    SubclassSuperCallMeta, META_MAGIC_HEADER,
+    SubclassSuperCallMeta, FLR_PROTOCOL_VERSION, META_MAGIC_HEADER, SDK_CORE_VERSION,
 };
 pub use mojmap::{MappingMerger, Mojmap};
 pub use tiny::{ClassMapping, FieldMapping, MethodMapping, TinyMappings};

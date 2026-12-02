@@ -52,6 +52,19 @@ impl<'local> FriendlyByteBuf<'local> {
     }
 }
 
+impl<'local> AsRef<JObject<'local>> for FriendlyByteBuf<'local> {
+    fn as_ref(&self) -> &JObject<'local> {
+        &self.0
+    }
+}
+
+impl<'local> McObject<'local> for FriendlyByteBuf<'local> {
+    const JAVA_CLASS: &'static str = "net/minecraft/network/FriendlyByteBuf";
+    fn from_jobject(obj: JObject<'local>) -> Self {
+        Self(obj)
+    }
+}
+
 #[repr(transparent)]
 #[derive(Debug)]
 pub struct PacketSender<'local>(pub JObject<'local>);
@@ -73,6 +86,19 @@ impl<'local> PacketSender<'local> {
             &[JValue::Object(payload)],
         )?;
         Ok(())
+    }
+}
+
+impl<'local> AsRef<JObject<'local>> for PacketSender<'local> {
+    fn as_ref(&self) -> &JObject<'local> {
+        &self.0
+    }
+}
+
+impl<'local> McObject<'local> for PacketSender<'local> {
+    const JAVA_CLASS: &'static str = "net/fabricmc/fabric/api/networking/v1/PacketSender";
+    fn from_jobject(obj: JObject<'local>) -> Self {
+        Self(obj)
     }
 }
 
@@ -113,7 +139,10 @@ impl PayloadTypeRegistry {
         ) {
             Ok(v) => Ok(v.l()?),
             Err(_) => {
-                let _ = ctx.env.exception_clear();
+                crate::mappings::debug_log_and_clear_exception(
+                    &mut ctx.env,
+                    "PayloadTypeRegistry::clientbound_play",
+                );
                 let v = call_static_method_cached(
                     &C2S_ID,
                     &mut ctx.env,
@@ -144,7 +173,10 @@ impl PayloadTypeRegistry {
         ) {
             Ok(v) => Ok(v.l()?),
             Err(_) => {
-                let _ = ctx.env.exception_clear();
+                crate::mappings::debug_log_and_clear_exception(
+                    &mut ctx.env,
+                    "PayloadTypeRegistry::clientbound_play",
+                );
                 let v = call_static_method_cached(
                     &S2C_ID,
                     &mut ctx.env,
@@ -270,8 +302,10 @@ impl ServerPlayConnectionEvents {
         let closure = void_closure(move |env: &mut JNIEnv, args: &[JObject]| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
             let handler = &args[0];
-            let sender = PacketSender(unsafe { JObject::from_raw(args[1].as_raw()) });
-            let srv = MinecraftServer::from_jobject(unsafe { JObject::from_raw(args[2].as_raw()) });
+            let sender = std::mem::ManuallyDrop::new(PacketSender(unsafe {
+                JObject::from_raw(args[1].as_raw())
+            }));
+            let srv = inner.borrow::<MinecraftServer>(&args[2]);
             let player_obj = inner
                 .env
                 .call_method(
@@ -282,10 +316,7 @@ impl ServerPlayConnectionEvents {
                 )?
                 .l()?;
             let player = ServerPlayer::from_jobject(player_obj);
-            let r = f(&mut inner, &player, &sender, &srv);
-            std::mem::forget(sender);
-            std::mem::forget(srv);
-            r
+            f(&mut inner, &player, &sender, &srv)
         });
         register_static_fabric_event(
             &mut ctx.env,
@@ -311,10 +342,10 @@ impl ClientPlayConnectionEvents {
         }
         let closure = void_closure(move |env: &mut JNIEnv, args: &[JObject]| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
-            let sender = PacketSender(unsafe { JObject::from_raw(args[1].as_raw()) });
-            let r = f(&mut inner, &args[0], &sender, &args[2]);
-            std::mem::forget(sender);
-            r
+            let sender = std::mem::ManuallyDrop::new(PacketSender(unsafe {
+                JObject::from_raw(args[1].as_raw())
+            }));
+            f(&mut inner, &args[0], &sender, &args[2])
         });
         register_static_fabric_event(
             &mut ctx.env,

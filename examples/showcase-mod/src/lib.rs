@@ -5,6 +5,9 @@ use fabric_rs::prelude::*;
 
 static STARTED_FLAG: AtomicBool = AtomicBool::new(false);
 static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
+static LEVEL_TICK_COUNT: AtomicU64 = AtomicU64::new(0);
+static RESOURCE_RELOAD_COUNT: AtomicU64 = AtomicU64::new(0);
+static LOOT_HOOK_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 // Direct bind_class! usage against unobfuscated MC 26.3 classes indexed into .flridx
 bind_class!("net.minecraft.SharedConstants" as McSharedConstants);
@@ -18,24 +21,52 @@ bind_class!("net.minecraft.SharedConstants" as McSharedConstants);
 pub mod rust_reactor_block {
     use super::*;
 
+    fn notify_activation<'local>(
+        ctx: &mut JvmContext<'local>,
+        level: &Level<'local>,
+        player: &Player<'local>,
+    ) -> Result<InteractionResult, FabricError> {
+        if !level.is_client_side(ctx)? {
+            let _ = player.send_message(ctx, "[RustReactorBlock] Activated from Rust subclass!");
+        }
+        Ok(InteractionResult::Success)
+    }
+
+    // MC 1.20.5+ / 26.3+ block activation hook (typed parameters!)
     #[override_method(
         name = "useWithoutItem",
+        optional = true,
         desc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;"
     )]
     pub fn on_use<'local>(
         ctx: &mut JvmContext<'local>,
         _this: JObject<'local>,
-        args: &[JObject<'local>],
-    ) -> Result<JObject<'local>, FabricError> {
-        let level = Level::from_jobject(unsafe { JObject::from_raw(args[1].as_raw()) });
-        let is_client = level.is_client_side(ctx)?;
-        std::mem::forget(level);
-        if !is_client {
-            let player = Player::from_jobject(unsafe { JObject::from_raw(args[3].as_raw()) });
-            let _ = player.send_message(ctx, "[RustReactorBlock] Activated from Rust subclass!");
-            std::mem::forget(player);
-        }
-        InteractionResult::Success.to_java(ctx)
+        _state: &BlockState<'local>,
+        level: &Level<'local>,
+        _pos: &BlockPos<'local>,
+        player: &Player<'local>,
+        _hit: &BlockHitResult<'local>,
+    ) -> Result<InteractionResult, FabricError> {
+        notify_activation(ctx, level, player)
+    }
+
+    // MC 1.20.1 - 1.20.4 block activation hook (typed parameters!)
+    #[override_method(
+        name = "use",
+        optional = true,
+        desc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;"
+    )]
+    pub fn on_use_legacy<'local>(
+        ctx: &mut JvmContext<'local>,
+        _this: JObject<'local>,
+        _state: &BlockState<'local>,
+        level: &Level<'local>,
+        _pos: &BlockPos<'local>,
+        player: &Player<'local>,
+        _hand: &JObject<'local>,
+        _hit: &BlockHitResult<'local>,
+    ) -> Result<InteractionResult, FabricError> {
+        notify_activation(ctx, level, player)
     }
 }
 
@@ -93,11 +124,11 @@ pub fn on_init(ctx: &mut JvmContext<'_>) -> Result<(), FabricError> {
         let gem: Item<'_> = gem_global.borrow(c)?;
         out.accept_item(c, &gem)?;
         let bi: BlockItem<'_> = reactor_item_global.borrow(c)?;
-        out.accept_item(c, &bi.as_item())?;
+        out.accept_item(c, &bi.borrow_as_item())?;
         Ok(())
     })?;
 
-    // 4. Register Fabric Lifecycle & Tick Events
+    // 4. Register Fabric Lifecycle, Tick, Loot & Resource Reload Events
     ServerLifecycleEvents::on_server_started(ctx, |c, server| {
         STARTED_FLAG.store(true, Ordering::SeqCst);
         let ver = server.get_server_version(c)?;
@@ -112,6 +143,24 @@ pub fn on_init(ctx: &mut JvmContext<'_>) -> Result<(), FabricError> {
         }
         Ok(())
     })?;
+
+    ServerTickEvents::on_start_level_tick(ctx, |_c, _level| {
+        LEVEL_TICK_COUNT.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })?;
+
+    LootTableEvents::modify(ctx, |_c, _info| Ok(()))?;
+    LOOT_HOOK_REGISTERED.store(true, Ordering::SeqCst);
+
+    ResourceLoader::register_reload_listener(
+        ctx,
+        PackType::ServerData,
+        &id!("showcase_mod", "data_probe"),
+        |_c, _manager| {
+            RESOURCE_RELOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    )?;
 
     // 5. Register Brigadier Commands
     CommandRegistrationCallback::register(ctx, |c, dispatcher, _build_ctx, _sel| {
@@ -155,40 +204,68 @@ pub fn on_init(ctx: &mut JvmContext<'_>) -> Result<(), FabricError> {
             let read_back = overworld.get_block_state(cc, &pos)?;
             let is_air = read_back.is_air(cc)?;
 
-            // Verify custom ItemStack creation
+            // Verify custom ItemStack creation & same-item comparison
             let gem_id = id!("showcase_mod", "rust_gem");
             let gem = Registry::get_item(cc, &gem_id)?;
             let stack = ItemStack::new(cc, &gem, 16)?;
+            let stack_copy = stack.copy(cc)?;
+            let same_stack = ItemStack::is_same_item_same_components(cc, &stack, &stack_copy)?;
             let stack_count = stack.get_count(cc)?;
 
-            // Verify CompoundTag NBT roundtrip
+            // Verify CompoundTag NBT roundtrip & missing-key default behavior
             let nbt = CompoundTag::new(cc)?;
             nbt.put_int(cc, "flr_magic", 42)?;
             nbt.put_string(cc, "flr_lang", "rust")?;
             let magic = nbt.get_int_or(cc, "flr_magic", -1)?;
+            let missing_int = nbt.get_int_or(cc, "flr_missing_int", 99)?;
             let lang = nbt.get_string_or(cc, "flr_lang", "")?;
+            let missing_str = nbt.get_string_or(cc, "flr_missing_str", "fallback")?;
 
             // Verify bind_class! SharedConstants
             let cur_ver = McSharedConstants::get_current_version(cc)?;
             let _ = cur_ver;
 
+            // Verify 0.3.0 Stage 4 subsystems across versions (1.20.1 & 26.3)
+            let perm_ok = Permissions::check(cc, src.as_jobject(), "showcase.check", 4)?;
+            let flame = ParticleTypes::flame(cc)?;
+            let _sent = overworld.send_particles(cc, &flame, (0.5, 121.0, 0.5), 2, (0.1, 0.1, 0.1), 0.01)?;
+            let menu_title = Component::literal(cc, "Rust Reactor")?;
+            let _menu_provider = MenuProvider::simple(cc, &menu_title, |_mc, _id, _inv, _pl| {
+                Err(FabricError::InvalidArgument("probe menu".into()))
+            })?;
+            let _biome_sel = BiomeSelector::overworld(cc)?;
+            let _sided_item = ItemStorage::find_sided(cc, &overworld.borrow_level(), &pos, Some(Direction::Up))?;
+            let render_guard_ok = if cc.is_server() {
+                matches!(
+                    RenderHelpers::cutout_moving_block(cc),
+                    Err(FabricError::UnsupportedVersion(_))
+                )
+            } else {
+                true
+            };
+            let lvl_ticks = LEVEL_TICK_COUNT.load(Ordering::SeqCst);
+            let reloads = RESOURCE_RELOAD_COUNT.load(Ordering::SeqCst);
+
             if !STARTED_FLAG.load(Ordering::SeqCst)
                 || TICK_COUNT.load(Ordering::SeqCst) == 0
+                || lvl_ticks == 0
+                || reloads == 0
+                || !LOOT_HOOK_REGISTERED.load(Ordering::SeqCst)
+                || !perm_ok
+                || !render_guard_ok
                 || !placed
                 || is_air
+                || !same_stack
                 || stack_count != 16
                 || magic != 42
+                || missing_int != 99
                 || lang != "rust"
+                || missing_str != "fallback"
             {
                 let err_msg = format!(
-                    "[showcase-mod] CHECK_FAILED started={} ticks={} placed={} is_air={} stack={} magic={} lang={}",
+                    "[showcase-mod] CHECK_FAILED started={} ticks={} lvl_ticks={lvl_ticks} reloads={reloads} perm={perm_ok} render_guard={render_guard_ok} placed={placed} is_air={is_air} same_stack={same_stack} stack={stack_count} magic={magic} missing_int={missing_int} lang={lang} missing_str={missing_str}",
                     STARTED_FLAG.load(Ordering::SeqCst),
                     TICK_COUNT.load(Ordering::SeqCst),
-                    placed,
-                    is_air,
-                    stack_count,
-                    magic,
-                    lang
                 );
                 src.send_failure(cc, &err_msg)?;
                 println!("{err_msg}");

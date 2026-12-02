@@ -8,10 +8,10 @@ members = [
     "crates/cargo-fabric",
     "examples/showcase-mod",
 ]
-exclude = ["examples/create-rs-test"]
+exclude = ["examples/create-rs-test", "ide"]
 
 [workspace.package]
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 authors = ["MSDOS_N"]

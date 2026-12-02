@@ -33,11 +33,15 @@ pub mod reactor_block {
     )]
     pub fn on_use<'local>(
         ctx: &mut JvmContext<'local>,
-        this_obj: JObject<'local>,
-        args: &[JObject<'local>],
-    ) -> Result<JObject<'local>, FabricError> {
-        let _ = (this_obj, args);
-        InteractionResult::Success.to_java(ctx)
+        _this_obj: JObject<'local>,
+        _state: &BlockState<'local>,
+        level: &Level<'local>,
+        _pos: &BlockPos<'local>,
+        _player: &Player<'local>,
+        _hit: &BlockHitResult<'local>,
+    ) -> Result<InteractionResult, FabricError> {
+        let _is_client = level.is_client_side(ctx)?;
+        Ok(InteractionResult::Success)
     }
 }
 ```
@@ -52,13 +56,18 @@ pub mod reactor_block {
 | `interfaces = [...]` | Additional Java interfaces to implement |
 | `super_methods = [...]` | Generates `super_<alias>(ctx, &this_obj, args)` Rust helpers via bytecode `invokespecial` bridges (`"name:(desc)ret"` or `"alias=name:(desc)ret"`) |
 | `has_handle = true \| false` | When `true` (default), adds `public long flrHandle` plus constructors accepting trailing `J` handle, and generates `new_with_handle`, `get_handle`, `borrow_state`, `clone_state`, `borrow_obj`, `take_handle` helpers inside the module |
+| `signature = "..."` | Optional JVM generic `Signature` attribute for generic superclasses/interfaces |
+| `validate = true \| false` | Controls compile-time `.flridx` verification (activated automatically during `cargo fabric build` or when `.flridx` matches `mc_version`) |
 
-### `#[override_method]` Options
+### `#[override_method]` & Typed Hook Parameters (`0.3.0`)
 
 - `name = "..."` — Java method name to override (in `named` Mojmap form; automatically remapped against `SdkIndex` for Intermediary builds).
 - `desc = "..."` — JVM method descriptor.
 - `static_method = true` — Emits static method override (`ACC_STATIC`).
 - `super_call = true` (or `call_super = true`) — Generates `super_<fn_ident>(ctx, &this_obj, args)` calling `super.<name>(...)`.
+- `optional = true` / `validate = false` — Disables `.flridx` missing-method compile errors for cross-version overrides (e.g. `use` on `<= 1.20.4` alongside `useWithoutItem` on `1.20.5+`).
+- `signature = "..."` — Optional generic JVM method `Signature`.
+- Both `#[override_method]` and `#[mixin]` hooks accept **either** legacy raw `args: &[JObject<'local>]` **or typed arguments** (`bool`, `i8`, `i16`, `u16`, `i32`, `i64`, `f32`, `f64`, `String`, `&BlockState<'local>`, `&Level<'local>`, etc.) checked against the JVM descriptor at compile time; standalone marker attributes placed outside `#[mixin]`/`#[subclass]` fail fast with `compile_error!`.
 
 Every `#[subclass]` module exposes `pub const JAVA_CLASS: &'static str` alongside constructor/handle helpers (`new_instance`, `new_with_handle`, `borrow_obj`, `take_handle`, etc.).
 

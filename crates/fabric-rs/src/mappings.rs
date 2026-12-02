@@ -14,6 +14,70 @@ use jni::JNIEnv;
 static MAPPINGS: OnceLock<CompactMappings> = OnceLock::new();
 static IS_INTERMEDIARY: OnceLock<bool> = OnceLock::new();
 static DYNAMIC_CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+static FLR_DEBUG: OnceLock<bool> = OnceLock::new();
+
+/// Returns `true` when `FLR_DEBUG=1` or `FLR_DEBUG=true` is set in the process environment.
+pub fn flr_debug_enabled() -> bool {
+    *FLR_DEBUG.get_or_init(|| {
+        std::env::var("FLR_DEBUG")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    })
+}
+
+/// Describes and clears any currently pending JVM exception without triggering recursive remapping.
+pub fn describe_and_clear_exception(env: &mut JNIEnv, context: &str, always_return: bool) -> Option<String> {
+    if !env.exception_check().unwrap_or(false) {
+        return None;
+    }
+    let debug = flr_debug_enabled();
+    let msg = if debug || always_return {
+        env.exception_occurred()
+            .ok()
+            .and_then(|exc| {
+                // Must clear the pending exception before making any JNI method call (`toString`),
+                // otherwise HotSpot JNI immediately rejects `CallObjectMethod`.
+                let _ = env.exception_clear();
+                let obj: JObject = exc.into();
+                let res = env.call_method(&obj, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+                let s: String = env.get_string(&JString::from(res)).ok()?.into();
+                Some(s)
+            })
+    } else {
+        let _ = env.exception_clear();
+        None
+    };
+    let _ = env.exception_clear();
+    if debug
+        && let Some(ref m) = msg {
+            eprintln!("[fabric-rs:debug] cleared JVM exception at {context}: {m}");
+        }
+    msg
+}
+
+/// Clears any pending JVM exception, logging its `Throwable.toString()` to `stderr` if `FLR_DEBUG=1`.
+pub fn debug_log_and_clear_exception(env: &mut JNIEnv, context: &str) {
+    let _ = describe_and_clear_exception(env, context, false);
+}
+
+/// Returns `(mappings_loaded, mapped_class_count)` for diagnostic error messages.
+pub fn mappings_stats() -> (bool, usize) {
+    match MAPPINGS.get() {
+        Some(m) => (true, m.class_map.len()),
+        None => (false, 0),
+    }
+}
+
+fn default_bfs_max_types() -> usize {
+    static MAX_TYPES: OnceLock<usize> = OnceLock::new();
+    *MAX_TYPES.get_or_init(|| {
+        std::env::var("FLR_BFS_MAX_TYPES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n >= 32)
+            .unwrap_or(256)
+    })
+}
 
 fn dynamic_cache() -> &'static RwLock<HashMap<String, String>> {
     DYNAMIC_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
@@ -67,18 +131,15 @@ fn try_load_from_classloader(env: &mut JNIEnv) -> Option<CompactMappings> {
 
 pub fn get_mappings(env_opt: Option<&mut JNIEnv>) -> &'static CompactMappings {
     MAPPINGS.get_or_init(|| {
-        if let Some(env) = env_opt {
-            if let Some(m) = try_load_from_classloader(env) {
+        if let Some(env) = env_opt
+            && let Some(m) = try_load_from_classloader(env) {
                 return m;
             }
-        }
-        if let Ok(path) = std::env::var("FABRIC_RS_MAPPINGS") {
-            if let Ok(txt) = std::fs::read_to_string(path) {
-                if let Ok(tiny) = TinyMappings::parse(&txt) {
+        if let Ok(path) = std::env::var("FABRIC_RS_MAPPINGS")
+            && let Ok(txt) = std::fs::read_to_string(path)
+                && let Ok(tiny) = TinyMappings::parse(&txt) {
                     return CompactMappings::from_tiny(&tiny);
                 }
-            }
-        }
         CompactMappings::default()
     })
 }
@@ -90,7 +151,7 @@ pub fn is_intermediary(env: &mut JNIEnv) -> bool {
         let is_named = match env.find_class("net/minecraft/world/item/Item") {
             Ok(_) => true,
             Err(_) => {
-                let _ = env.exception_clear();
+                debug_log_and_clear_exception(env, "mappings::is_intermediary");
                 false
             }
         };
@@ -144,25 +205,23 @@ pub fn remap_class<'a>(env: &mut JNIEnv, internal_name: &'a str) -> Cow<'a, str>
 
     let norm = internal_name.replace('.', "/");
     let cache_key = format!("c:{norm}");
-    if let Ok(guard) = dynamic_cache().read() {
-        if let Some(hit) = guard.get(&cache_key) {
+    if let Ok(guard) = dynamic_cache().read()
+        && let Some(hit) = guard.get(&cache_key) {
             return Cow::Owned(hit.clone());
         }
-    }
 
     let mappings = get_mappings(Some(env));
     if let Some(hit) = mappings.class_map.get(&norm) {
         return Cow::Borrowed(hit.as_str());
     }
 
-    if let Some(resolved) = mapping_resolver_map_class(env, &norm.replace('/', ".")) {
-        if resolved != norm {
+    if let Some(resolved) = mapping_resolver_map_class(env, &norm.replace('/', "."))
+        && resolved != norm {
             if let Ok(mut guard) = dynamic_cache().write() {
                 guard.insert(cache_key, resolved.clone());
             }
             return Cow::Owned(resolved);
         }
-    }
 
     Cow::Owned(norm)
 }
@@ -179,11 +238,10 @@ pub fn remap_method<'a>(
 
     let owner_norm = owner.replace('.', "/");
     let cache_key = format!("m:{owner_norm}:{method_name}:{desc}");
-    if let Ok(guard) = dynamic_cache().read() {
-        if let Some(hit) = guard.get(&cache_key) {
+    if let Ok(guard) = dynamic_cache().read()
+        && let Some(hit) = guard.get(&cache_key) {
             return Cow::Owned(hit.clone());
         }
-    }
 
     let mappings = get_mappings(Some(env));
     let inter_desc = core_remap_desc(desc, &mappings.class_map);
@@ -195,15 +253,14 @@ pub fn remap_method<'a>(
         {
             return Cow::Borrowed(hit.as_str());
         }
-        if let Some(inter_owner) = mappings.class_map.get(&owner_norm) {
-            if let Some(hit) = mappings.method_map.get(&(
+        if let Some(inter_owner) = mappings.class_map.get(&owner_norm)
+            && let Some(hit) = mappings.method_map.get(&(
                 inter_owner.clone(),
                 method_name.to_string(),
                 candidate_desc.to_string(),
             )) {
                 return Cow::Borrowed(hit.as_str());
             }
-        }
     }
 
     // Walk class hierarchy at runtime using JVM reflection + MappingResolver
@@ -229,11 +286,10 @@ pub fn remap_field<'a>(
 
     let owner_norm = owner.replace('.', "/");
     let cache_key = format!("f:{owner_norm}:{field_name}:{desc}");
-    if let Ok(guard) = dynamic_cache().read() {
-        if let Some(hit) = guard.get(&cache_key) {
+    if let Ok(guard) = dynamic_cache().read()
+        && let Some(hit) = guard.get(&cache_key) {
             return Cow::Owned(hit.clone());
         }
-    }
 
     let mappings = get_mappings(Some(env));
     if let Some(hit) = mappings
@@ -242,14 +298,13 @@ pub fn remap_field<'a>(
     {
         return Cow::Borrowed(hit.as_str());
     }
-    if let Some(inter_owner) = mappings.class_map.get(&owner_norm) {
-        if let Some(hit) = mappings
+    if let Some(inter_owner) = mappings.class_map.get(&owner_norm)
+        && let Some(hit) = mappings
             .field_map
             .get(&(inter_owner.clone(), field_name.to_string()))
         {
             return Cow::Borrowed(hit.as_str());
         }
-    }
 
     if let Some(resolved) = resolve_field_via_loader(env, &owner_norm, field_name, desc) {
         if let Ok(mut guard) = dynamic_cache().write() {
@@ -281,7 +336,7 @@ fn collect_supertypes_bfs(env: &mut JNIEnv, start_internal: &str, max_types: usi
             queue.push_back((start_internal.to_string(), start_obj));
         }
     } else {
-        let _ = env.exception_clear();
+        debug_log_and_clear_exception(env, &format!("collect_supertypes_bfs({start_internal})"));
         return out;
     }
 
@@ -292,31 +347,26 @@ fn collect_supertypes_bfs(env: &mut JNIEnv, start_internal: &str, max_types: usi
         }
 
         if let Ok(sup_val) = env.call_method(&cls_obj, "getSuperclass", "()Ljava/lang/Class;", &[]) {
-            if let Ok(sup) = sup_val.l() {
-                if !sup.is_null() {
-                    if let Ok(name_val) =
+            if let Ok(sup) = sup_val.l()
+                && !sup.is_null()
+                    && let Ok(name_val) =
                         env.call_method(&sup, "getName", "()Ljava/lang/String;", &[])
-                    {
-                        if let Ok(name_obj) = name_val.l() {
-                            if let Ok(jstr) = env.get_string(&JString::from(name_obj)) {
+                        && let Ok(name_obj) = name_val.l()
+                            && let Ok(jstr) = env.get_string(&JString::from(name_obj)) {
                                 let sup_internal = String::from(jstr).replace('.', "/");
                                 if visited.insert(sup_internal.clone()) {
                                     queue.push_back((sup_internal, sup));
                                 }
                             }
-                        }
-                    }
-                }
-            }
         } else {
-            let _ = env.exception_clear();
+            debug_log_and_clear_exception(env, "collect_supertypes_bfs::getSuperclass");
         }
 
         if let Ok(ifaces_val) =
             env.call_method(&cls_obj, "getInterfaces", "()[Ljava/lang/Class;", &[])
         {
-            if let Ok(ifaces_obj) = ifaces_val.l() {
-                if !ifaces_obj.is_null() {
+            if let Ok(ifaces_obj) = ifaces_val.l()
+                && !ifaces_obj.is_null() {
                     let arr = jni::objects::JObjectArray::from(ifaces_obj);
                     if let Ok(len) = env.get_array_length(&arr) {
                         for idx in 0..len {
@@ -328,22 +378,18 @@ fn collect_supertypes_bfs(env: &mut JNIEnv, start_internal: &str, max_types: usi
                             }
                             if let Ok(name_val) =
                                 env.call_method(&iface, "getName", "()Ljava/lang/String;", &[])
-                            {
-                                if let Ok(name_obj) = name_val.l() {
-                                    if let Ok(jstr) = env.get_string(&JString::from(name_obj)) {
+                                && let Ok(name_obj) = name_val.l()
+                                    && let Ok(jstr) = env.get_string(&JString::from(name_obj)) {
                                         let iface_internal = String::from(jstr).replace('.', "/");
                                         if visited.insert(iface_internal.clone()) {
                                             queue.push_back((iface_internal, iface));
                                         }
                                     }
-                                }
-                            }
                         }
                     }
                 }
-            }
         } else {
-            let _ = env.exception_clear();
+            debug_log_and_clear_exception(env, "collect_supertypes_bfs::getInterfaces");
         }
     }
 
@@ -383,7 +429,7 @@ fn resolve_method_hierarchy_via_loader(
     let method_j = resolver.as_ref().and_then(|_| env.new_string(method_name).ok());
     let desc_j = resolver.as_ref().and_then(|_| env.new_string(&inter_desc).ok());
 
-    for type_internal in collect_supertypes_bfs(env, &inter_owner, 64) {
+    for type_internal in collect_supertypes_bfs(env, &inter_owner, default_bfs_max_types()) {
         if let Some(hit) = mappings
             .method_map
             .get(&(type_internal.clone(), method_name.to_string(), inter_desc.clone()))
@@ -398,8 +444,7 @@ fn resolve_method_hierarchy_via_loader(
 
         if let (Some(res), Some(ns), Some(meth), Some(dsc)) =
             (resolver.as_ref(), ns_j.as_ref(), method_j.as_ref(), desc_j.as_ref())
-        {
-            if let Ok(owner_j) = env.new_string(type_internal.replace('/', ".")) {
+            && let Ok(owner_j) = env.new_string(type_internal.replace('/', ".")) {
                 if let Ok(val) = env.call_method(
                     res,
                     "mapMethodName",
@@ -411,19 +456,17 @@ fn resolve_method_hierarchy_via_loader(
                         JValue::Object(dsc.as_ref()),
                     ],
                 ) {
-                    if let Ok(obj) = val.l() {
-                        if let Ok(jstr) = env.get_string(&JString::from(obj)) {
+                    if let Ok(obj) = val.l()
+                        && let Ok(jstr) = env.get_string(&JString::from(obj)) {
                             let s: String = jstr.into();
                             if s != method_name {
                                 return Some(s);
                             }
                         }
-                    }
                 } else {
-                    let _ = env.exception_clear();
+                    debug_log_and_clear_exception(env, "MappingResolver::mapMethodName");
                 }
             }
-        }
     }
     None
 }
@@ -443,7 +486,7 @@ fn resolve_field_via_loader(
     let field_j = resolver.as_ref().and_then(|_| env.new_string(field_name).ok());
     let desc_j = resolver.as_ref().and_then(|_| env.new_string(&inter_desc).ok());
 
-    for type_internal in collect_supertypes_bfs(env, &inter_owner, 64) {
+    for type_internal in collect_supertypes_bfs(env, &inter_owner, default_bfs_max_types()) {
         if let Some(hit) = mappings
             .field_map
             .get(&(type_internal.clone(), field_name.to_string()))
@@ -453,8 +496,7 @@ fn resolve_field_via_loader(
 
         if let (Some(res), Some(ns), Some(fld), Some(dsc)) =
             (resolver.as_ref(), ns_j.as_ref(), field_j.as_ref(), desc_j.as_ref())
-        {
-            if let Ok(owner_j) = env.new_string(type_internal.replace('/', ".")) {
+            && let Ok(owner_j) = env.new_string(type_internal.replace('/', ".")) {
                 if let Ok(val) = env.call_method(
                     res,
                     "mapFieldName",
@@ -466,19 +508,17 @@ fn resolve_field_via_loader(
                         JValue::Object(dsc.as_ref()),
                     ],
                 ) {
-                    if let Ok(obj) = val.l() {
-                        if let Ok(jstr) = env.get_string(&JString::from(obj)) {
+                    if let Ok(obj) = val.l()
+                        && let Ok(jstr) = env.get_string(&JString::from(obj)) {
                             let s: String = jstr.into();
                             if s != field_name {
                                 return Some(s);
                             }
                         }
-                    }
                 } else {
-                    let _ = env.exception_clear();
+                    debug_log_and_clear_exception(env, "MappingResolver::mapFieldName");
                 }
             }
-        }
     }
     None
 }

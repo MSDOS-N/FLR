@@ -63,30 +63,33 @@ pub fn project_context() -> &'static MacroProjectContext {
 pub fn sdk_index() -> Option<&'static SdkIndex> {
     SDK_INDEX
         .get_or_init(|| {
-            if let Ok(explicit) = std::env::var("FLR_SDK_INDEX") {
-                if let Ok(idx) = SdkIndex::load_from_file(&PathBuf::from(explicit)) {
+            if let Ok(explicit) = std::env::var("FLR_SDK_INDEX")
+                && let Ok(idx) = SdkIndex::load_from_file(&PathBuf::from(explicit)) {
                     return Some(idx);
                 }
-            }
 
             let ctx = project_context();
             let local_idx = ctx.manifest_dir.join(".flr").join("sdk.flridx");
-            if local_idx.is_file() {
-                if let Ok(idx) = SdkIndex::load_from_file(&local_idx) {
+            let mut local_fallback: Option<SdkIndex> = None;
+            if local_idx.is_file()
+                && let Ok(idx) = SdkIndex::load_from_file(&local_idx)
+            {
+                if idx.mc_version == ctx.mc_version {
                     return Some(idx);
                 }
+                local_fallback = Some(idx);
             }
 
             if let Ok(home) = std::env::var("HOME") {
                 let cache_dir = PathBuf::from(home).join(".cache").join("flr").join("index");
                 let key_exact = cache_dir.join(format!("mc_{}.flridx", ctx.mc_version));
-                if key_exact.is_file() {
-                    if let Ok(idx) = SdkIndex::load_from_file(&key_exact) {
-                        return Some(idx);
-                    }
+                if key_exact.is_file()
+                    && let Ok(idx) = SdkIndex::load_from_file(&key_exact)
+                {
+                    return Some(idx);
                 }
             }
-            None
+            local_fallback
         })
         .as_ref()
 }

@@ -23,6 +23,11 @@ pub fn expand_entrypoint(entry_type: &str, _attr: TokenStream, item: TokenStream
         rust_fn: jni_method_tail,
     });
     let meta_static = emit_metadata_static(&meta_record);
+    let sdk_meta_record = ModMetadataRecord::SdkMeta {
+        protocol_version: fabric_rs_core::FLR_PROTOCOL_VERSION,
+        sdk_version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    let sdk_meta_static = emit_metadata_static(&sdk_meta_record);
 
     let returns_result = !matches!(func.sig.output, ReturnType::Default);
 
@@ -36,9 +41,10 @@ pub fn expand_entrypoint(entry_type: &str, _attr: TokenStream, item: TokenStream
         #func
 
         #meta_static
+        #sdk_meta_static
 
         #[unsafe(no_mangle)]
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
         pub extern "system" fn #jni_ident(
             mut env: ::fabric_rs::jni::JNIEnv,
             _class: ::fabric_rs::jni::objects::JClass,

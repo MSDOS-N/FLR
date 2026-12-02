@@ -11,6 +11,8 @@ use fabric_rs_core::tiny::TinyMappings;
 use serde_json::Value;
 use zip::ZipArchive;
 
+use crate::{prism_launcher_base_dir, CliReporter, ToolchainEvent, ToolchainReporter};
+
 pub fn flr_cache_root() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         PathBuf::from(home).join(".cache").join("flr")
@@ -71,13 +73,11 @@ fn find_matching_jar(dir: &Path, prefix: &str, needle: &str) -> Option<PathBuf> 
 fn walk_find_jar(root: &Path, filename_contains: &str) -> Option<PathBuf> {
     for entry in walkdir::WalkDir::new(root).max_depth(6).into_iter().flatten() {
         let p = entry.path();
-        if p.extension().and_then(|s| s.to_str()) == Some("jar") {
-            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                if name.contains(filename_contains) {
+        if p.extension().and_then(|s| s.to_str()) == Some("jar")
+            && let Some(name) = p.file_name().and_then(|s| s.to_str())
+                && name.contains(filename_contains) {
                     return Some(p.to_path_buf());
                 }
-            }
-        }
     }
     None
 }
@@ -126,20 +126,18 @@ pub fn discover_jars(
         }
         if found.mc_jar.is_none() {
             let remapped_root = root.join(".fabric").join("remappedJars");
-            if remapped_root.is_dir() {
-                if let Ok(entries) = fs::read_dir(&remapped_root) {
+            if remapped_root.is_dir()
+                && let Ok(entries) = fs::read_dir(&remapped_root) {
                     for entry in entries.flatten() {
                         let p = entry.path();
                         let name = entry.file_name().to_string_lossy().to_string();
-                        if p.is_dir() && name.starts_with(&format!("minecraft-{mc}")) {
-                            if let Some(j) = walk_find_jar(&p, "-intermediary.jar") {
+                        if p.is_dir() && name.starts_with(&format!("minecraft-{mc}"))
+                            && let Some(j) = walk_find_jar(&p, "-intermediary.jar") {
                                 found.mc_jar = Some(j);
                                 break;
                             }
-                        }
                     }
                 }
-            }
         }
         if found.mc_jar.is_none() {
             let direct = root.join("versions").join(mc).join(format!("server-{mc}.jar"));
@@ -162,26 +160,22 @@ pub fn discover_jars(
         }
         if found.fabric_loader_jar.is_none() {
             let libs_dir = root.join("libraries").join("net").join("fabricmc").join("fabric-loader");
-            if libs_dir.is_dir() {
-                if let Some(j) = walk_find_jar(&libs_dir, "fabric-loader-") {
+            if libs_dir.is_dir()
+                && let Some(j) = walk_find_jar(&libs_dir, "fabric-loader-") {
                     found.fabric_loader_jar = Some(j);
                 }
-            }
         }
         // Check brigadier + mixin jars for rich type resolution in bind_class!
         let libs_root = root.join("libraries");
-        if libs_root.is_dir() {
-            if let Some(brig) = walk_find_jar(&libs_root.join("com/mojang"), "brigadier-") {
-                if !found.extra_jars.contains(&brig) {
+        if libs_root.is_dir()
+            && let Some(brig) = walk_find_jar(&libs_root.join("com/mojang"), "brigadier-")
+                && !found.extra_jars.contains(&brig) {
                     found.extra_jars.push(brig);
                 }
-            }
-        }
     }
 
-    // Check Prism Launcher instance if present
-    if let Ok(home) = std::env::var("HOME") {
-        let prism_base = PathBuf::from(&home).join(".local/share/PrismLauncher");
+    // Check Prism Launcher instance if present (cross-platform)
+    if let Some(prism_base) = prism_launcher_base_dir() {
         let inst_name = prism_override.unwrap_or(mc);
         let inst_mods = prism_base.join("instances").join(inst_name).join("minecraft/mods");
         if found.fabric_api_jar.is_none() && inst_mods.is_dir() {
@@ -206,6 +200,40 @@ pub fn discover_jars(
     found
 }
 
+/// Resolves a Minecraft version or snapshot identifier (`1.20.1`, `25w04a`, `26.1-snapshot-1`,
+/// `26.3`, etc.) to its version package URL in Mojang Piston-Meta `version_manifest_v2.json`.
+pub fn resolve_version_url_from_piston_json(
+    manifest_json: &Value,
+    mc_version: &str,
+) -> Result<String, String> {
+    let versions = manifest_json["versions"]
+        .as_array()
+        .ok_or_else(|| "Piston-Meta manifest missing `versions` array".to_string())?;
+    if let Some(url) = versions
+        .iter()
+        .find(|v| v["id"].as_str() == Some(mc_version))
+        .and_then(|v| v["url"].as_str())
+    {
+        return Ok(url.to_string());
+    }
+    let needle_low = mc_version.to_ascii_lowercase();
+    if let Some(url) = versions
+        .iter()
+        .find(|v| {
+            v["id"]
+                .as_str()
+                .map(|id| id.to_ascii_lowercase() == needle_low)
+                .unwrap_or(false)
+        })
+        .and_then(|v| v["url"].as_str())
+    {
+        return Ok(url.to_string());
+    }
+    Err(format!(
+        "Minecraft version or snapshot '{mc_version}' not found in Mojang Piston-Meta"
+    ))
+}
+
 /// Downloads Minecraft server/client JAR and mappings from Mojang Piston-Meta + Fabric Maven if absent locally.
 fn download_mc_jar_if_missing(mc_version: &str) -> Result<PathBuf, String> {
     let dest = flr_cache_root()
@@ -219,12 +247,8 @@ fn download_mc_jar_if_missing(mc_version: &str) -> Result<PathBuf, String> {
     let manifest_bytes = curl_bytes("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")?;
     let manifest_json: Value =
         serde_json::from_slice(&manifest_bytes).map_err(|e| format!("Piston-Meta JSON error: {e}"))?;
-    let ver_url = manifest_json["versions"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|v| v["id"].as_str() == Some(mc_version)))
-        .and_then(|v| v["url"].as_str())
-        .ok_or_else(|| format!("Minecraft version '{mc_version}' not found in Piston-Meta"))?;
-    let pkg_bytes = curl_bytes(ver_url)?;
+    let ver_url = resolve_version_url_from_piston_json(&manifest_json, mc_version)?;
+    let pkg_bytes = curl_bytes(&ver_url)?;
     let pkg_json: Value = serde_json::from_slice(&pkg_bytes).map_err(|e| e.to_string())?;
     let jar_url = pkg_json["downloads"]["client"]["url"]
         .as_str()
@@ -262,11 +286,10 @@ fn download_fabric_loader_jar_if_missing(loader_ver: Option<&str>) -> Result<Pat
 /// Fetches or reads cached merged `TinyMappings` (`intermediary <-> named`) for obfuscated MC versions (`<= 1.21.11`).
 /// Returns `Ok(None)` automatically for unobfuscated versions (`26.x+`).
 pub fn get_or_fetch_mappings_for_mc(mc_version: &str) -> Result<Option<TinyMappings>, String> {
-    if let Some(major) = mc_version.split('.').next().and_then(|s| s.parse::<u32>().ok()) {
-        if major >= 26 {
+    if let Some((major, _, _)) = fabric_rs_core::parse_mc_version_parts(mc_version)
+        && major >= 26 {
             return Ok(None);
         }
-    }
 
     let cached = mappings_cache_path(mc_version);
     if cached.is_file() {
@@ -277,12 +300,8 @@ pub fn get_or_fetch_mappings_for_mc(mc_version: &str) -> Result<Option<TinyMappi
     println!(">>> [mappings] Fetching Mojmap + Fabric Intermediary for MC {mc_version}...");
     let manifest_bytes = curl_bytes("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")?;
     let manifest_json: Value = serde_json::from_slice(&manifest_bytes).map_err(|e| e.to_string())?;
-    let ver_url = manifest_json["versions"]
-        .as_array()
-        .and_then(|arr| arr.iter().find(|v| v["id"].as_str() == Some(mc_version)))
-        .and_then(|v| v["url"].as_str())
-        .ok_or_else(|| format!("MC '{mc_version}' not found in Mojang manifest"))?;
-    let pkg_bytes = curl_bytes(ver_url)?;
+    let ver_url = resolve_version_url_from_piston_json(&manifest_json, mc_version)?;
+    let pkg_bytes = curl_bytes(&ver_url)?;
     let pkg_json: Value = serde_json::from_slice(&pkg_bytes).map_err(|e| e.to_string())?;
     let Some(mojmap_url) = pkg_json["downloads"]["client_mappings"]["url"].as_str() else {
         // No obfuscation mappings published -> unobfuscated release!
@@ -320,29 +339,71 @@ pub fn ensure_sdk_index(
     server_override: Option<&Path>,
     prism_override: Option<&str>,
 ) -> Result<(PathBuf, SdkIndex, Option<TinyMappings>), String> {
+    ensure_sdk_index_with_reporter(
+        manifest_dir,
+        manifest,
+        force_resync,
+        server_override,
+        prism_override,
+        &CliReporter,
+    )
+}
+
+pub fn ensure_sdk_index_with_reporter(
+    manifest_dir: &Path,
+    manifest: &FabricManifest,
+    force_resync: bool,
+    server_override: Option<&Path>,
+    prism_override: Option<&str>,
+    reporter: &dyn ToolchainReporter,
+) -> Result<(PathBuf, SdkIndex, Option<TinyMappings>), String> {
     let mc = &manifest.toolchain.mc_version;
     let global_idx_path = index_cache_path(mc);
     let local_idx_path = manifest_dir.join(".flr").join("sdk.flridx");
 
     let mappings = get_or_fetch_mappings_for_mc(mc).ok().flatten();
 
-    if !force_resync && global_idx_path.is_file() {
-        if let Ok(idx) = SdkIndex::load_from_file(&global_idx_path) {
-            if !local_idx_path.is_file() {
-                let _ = idx.save_to_file(&local_idx_path);
-            }
+    if !force_resync
+        && global_idx_path.is_file()
+        && let Ok(idx) = SdkIndex::load_from_file(&global_idx_path)
+    {
+        let local_stale = !local_idx_path.is_file()
+            || SdkIndex::load_from_file(&local_idx_path)
+                .ok()
+                .is_none_or(|local| {
+                    local.mc_version != idx.mc_version
+                        || local.fabric_api_version != idx.fabric_api_version
+                        || local.classes.len() != idx.classes.len()
+                });
+        if !local_stale || idx.save_to_file(&local_idx_path).is_ok() {
             return Ok((local_idx_path, idx, mappings));
         }
+        return Ok((global_idx_path, idx, mappings));
     }
 
     let discovered = discover_jars(manifest_dir, manifest, server_override, prism_override);
     let mc_jar = match discovered.mc_jar {
         Some(p) => p,
-        None => download_mc_jar_if_missing(mc)?,
+        None => {
+            reporter.emit(ToolchainEvent::StageStarted {
+                stage: "sync".into(),
+                detail: format!("Downloading Minecraft {mc} JAR from Mojang Piston-Meta..."),
+            });
+            download_mc_jar_if_missing(mc)?
+        }
     };
     let loader_jar = match discovered.fabric_loader_jar {
         Some(p) => p,
-        None => download_fabric_loader_jar_if_missing(manifest.toolchain.fabric_loader.as_deref())?,
+        None => {
+            reporter.emit(ToolchainEvent::StageStarted {
+                stage: "sync".into(),
+                detail: format!(
+                    "Downloading Fabric Loader {}...",
+                    manifest.toolchain.fabric_loader.as_deref().unwrap_or("0.20.1")
+                ),
+            });
+            download_fabric_loader_jar_if_missing(manifest.toolchain.fabric_loader.as_deref())?
+        }
     };
 
     let mut jars: Vec<(SourceOrigin, &Path)> = vec![
@@ -356,11 +417,10 @@ pub fn ensure_sdk_index(
         jars.push((SourceOrigin::Dependency, extra.as_path()));
     }
 
-    println!(
-        ">>> [sync] Indexing {} JAR(s) for MC {}...",
-        jars.len(),
-        mc
-    );
+    reporter.emit(ToolchainEvent::StageStarted {
+        stage: "sync".into(),
+        detail: format!("Indexing {} JAR(s) for MC {mc}...", jars.len()),
+    });
     let idx = build_sdk_index_from_jars(
         mc,
         manifest.toolchain.fabric_loader.as_deref().unwrap_or("0.20.1"),
@@ -371,12 +431,44 @@ pub fn ensure_sdk_index(
 
     idx.save_to_file(&global_idx_path)?;
     idx.save_to_file(&local_idx_path)?;
-    println!(
-        ">>> [sync] Indexed {} classes (obfuscated: {}) -> {}",
-        idx.classes.len(),
-        idx.is_obfuscated,
-        local_idx_path.display()
-    );
+    reporter.emit(ToolchainEvent::StageStarted {
+        stage: "sync".into(),
+        detail: format!(
+            "Indexed {} classes (obfuscated: {}) -> {}",
+            idx.classes.len(),
+            idx.is_obfuscated,
+            local_idx_path.display()
+        ),
+    });
 
     Ok((local_idx_path, idx, mappings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_releases_and_snapshots_from_piston_manifest() {
+        let sample: Value = serde_json::json!({
+            "versions": [
+                {"id": "26.1-snapshot-1", "type": "snapshot", "url": "https://piston-meta.mojang.com/v1/26.1-snapshot-1.json"},
+                {"id": "25w04a", "type": "snapshot", "url": "https://piston-meta.mojang.com/v1/25w04a.json"},
+                {"id": "1.20.1", "type": "release", "url": "https://piston-meta.mojang.com/v1/1.20.1.json"}
+            ]
+        });
+        assert_eq!(
+            resolve_version_url_from_piston_json(&sample, "25w04a").unwrap(),
+            "https://piston-meta.mojang.com/v1/25w04a.json"
+        );
+        assert_eq!(
+            resolve_version_url_from_piston_json(&sample, "26.1-snapshot-1").unwrap(),
+            "https://piston-meta.mojang.com/v1/26.1-snapshot-1.json"
+        );
+        assert_eq!(
+            resolve_version_url_from_piston_json(&sample, "1.20.1").unwrap(),
+            "https://piston-meta.mojang.com/v1/1.20.1.json"
+        );
+        assert!(resolve_version_url_from_piston_json(&sample, "99.9").is_err());
+    }
 }
