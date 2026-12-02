@@ -77,7 +77,7 @@ impl<'local> CreativeTabOutput<'local> {
         {
             return Ok(());
         }
-        let _ = ctx.env.exception_clear();
+        crate::mappings::debug_log_and_clear_exception(&mut ctx.env, "CreativeTabOutput::accept");
         if ctx.has_class("net/fabricmc/fabric/api/creativetab/v1/FabricCreativeModeTabOutput") {
             call_method_cached(
                 &PREPEND_MODERN_ID,
@@ -152,10 +152,10 @@ impl CreativeModeTabEvents {
 
         let closure = void_closure(move |env: &mut JNIEnv, args: &[JObject]| {
             let mut inner = JvmContext::from_env(unsafe { JNIEnv::from_raw(env.get_raw()) }?);
-            let output = CreativeTabOutput(unsafe { JObject::from_raw(args[0].as_raw()) });
-            let r = f(&mut inner, &output);
-            std::mem::forget(output);
-            r
+            let output = std::mem::ManuallyDrop::new(CreativeTabOutput(unsafe {
+                JObject::from_raw(args[0].as_raw())
+            }));
+            f(&mut inner, &output)
         });
 
         register_fabric_event(&mut ctx.env, &event_obj, listener_iface, closure)

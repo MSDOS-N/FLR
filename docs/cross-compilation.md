@@ -16,29 +16,28 @@ FLR v2 mod JARs can ship precompiled native libraries for multiple operating sys
 | `cross` is in `PATH` | `cross build` |
 | Installed `rustup` target `x86_64-pc-windows-gnu` + `x86_64-w64-mingw32-gcc` | `cargo build --target ...` |
 | Installed `rustup` target `aarch64-unknown-linux-gnu` + `aarch64-linux-gnu-gcc` | `cargo build --target ...` |
+| Installed `rustup` target `riscv64gc-unknown-linux-gnu` + `riscv64-linux-gnu-gcc` | `cargo build --target ...` |
 
-By default (`strict_targets = false`), `--fat-jar` builds every available toolchain and skips foreign targets whose cross-linker isn't installed. Pass `--strict-targets` (or set `strict_targets = true` in `Cargo.toml`) in release CI to fail if any configured target cannot be compiled.
+By default (`strict_targets = false`), `--fat-jar` builds every available toolchain, skips foreign targets whose cross-linker isn't installed, and prints a `[WARNING]` summary of skipped targets at the end of packaging. Pass `--strict-targets` (or set `strict_targets = true` in `Cargo.toml`) in release CI to fail if any configured target cannot be compiled.
 
 ---
 
-## Building for Windows x86-64 from Linux (`cargo-xwin` + Static CRT)
+## Building for Windows (`x86_64` & `aarch64`) from Linux (`cargo-xwin` + Automatic Static CRT)
 
-Cross-compiling with `x86_64-pc-windows-msvc` via `cargo-xwin` produces a clean PE32+ DLL that needs **no Microsoft Visual C++ Redistributable (`VCRUNTIME140.dll`)** on players' Windows machines when linked with static CRT:
+Cross-compiling `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc` via `cargo-xwin` produces a clean PE32+ DLL with **zero dependency on Microsoft Visual C++ Redistributable (`VCRUNTIME140.dll`)**: `cargo-fabric` automatically appends `-C target-feature=+crt-static` into `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` when invoking `cargo-xwin` or `*-windows-msvc` targets without affecting Linux GNU builds:
 
 ```bash
-rustup target add x86_64-pc-windows-msvc
+rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 cargo install cargo-xwin --locked
 export XWIN_ACCEPT_LICENSE=true
 
-# Windows-only JAR:
-CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo fabric build --release \
+# Windows-only JAR (+crt-static injected automatically):
+cargo fabric build --release \
   --target x86_64-pc-windows-msvc \
   -o target/fabric/my_mod-windows-x86_64.jar
 
 # Universal Linux + Windows JAR in a single build:
-CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo fabric build --release \
+cargo fabric build --release \
   --target x86_64-unknown-linux-gnu \
   --target x86_64-pc-windows-msvc
 ```
@@ -87,9 +86,9 @@ At mod initialization (`preLaunch` / static class init), the relocated loader cl
 
 | `source_fallback` in `Cargo.toml` | Java Loader Class | Behavior When Precompiled Binary Is Missing |
 | :--- | :--- | :--- |
-| `"self-contained"` *(default)* | `FlrRuntimeLoader` | Extracts `/META-INF/flr-src/` (including rewritten local `.flr-deps/*` and `.flr/sdk.flridx`) to `.fabric-rs/cache/<mod_id>/<sha256_prefix>/`, runs offline-compatible `cargo build --release`, caches the resulting native library, and loads it |
+| `"none"` *(default in `0.3.0`, or `--no-source-fallback`)* | `FlrThinLoader` | Minimal loader (~2.4 KB raw template); strips `META-INF/flr-src/` and fails fast with `UnsatisfiedLinkError` if the platform's precompiled binary is missing |
+| `"self-contained"` | `FlrRuntimeLoader` | Extracts `/META-INF/flr-src/` (including rewritten local `.flr-deps/*` and `.flr/sdk.flridx`) to `.fabric-rs/cache/<mod_id>/<sha256_prefix>/`, runs offline-compatible `cargo build --release`, caches the resulting native library, and loads it |
 | `"thin"` | `FlrRuntimeLoader` | Bundles only the mod crate under `META-INF/flr-src/` (expects `fabric-rs-sdk` to resolve from crates.io) |
-| `"none"` *(or `--no-source-fallback`)* | `FlrThinLoader` | Minimal loader (~2.4 KB raw template); strips `META-INF/flr-src/` and fails fast with `UnsatisfiedLinkError` if the platform's precompiled binary is missing |
 
 You can force recompilation from embedded sources at runtime during testing via JVM system property:
 

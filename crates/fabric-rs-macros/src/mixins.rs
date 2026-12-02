@@ -3,10 +3,15 @@ use fabric_rs_core::metadata::{
 };
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn::{parse_macro_input, Item, ItemMod, ReturnType};
+use syn::{parse_macro_input, Item, ItemMod};
 
 use crate::context::project_context;
 use crate::section::emit_metadata_static;
+use crate::validate::{
+    active_validation_index, build_this_binding, build_typed_args_extraction,
+    classify_return_style, is_jobject_slice_arg, is_ref_type, validate_class_ref,
+    validate_field_ref, validate_method_ref, wrap_return_to_jobject,
+};
 
 fn to_pascal_case(s: &str) -> String {
     s.split('_')
@@ -26,6 +31,7 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut priority: i32 = 1000;
     let mut side = "common".to_string();
     let mut remap = true;
+    let mut validate_enabled = true;
 
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("target") {
@@ -39,6 +45,9 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
             Ok(())
         } else if meta.path.is_ident("remap") {
             remap = meta.value()?.parse::<syn::LitBool>()?.value();
+            Ok(())
+        } else if meta.path.is_ident("validate") {
+            validate_enabled = meta.value()?.parse::<syn::LitBool>()?.value();
             Ok(())
         } else {
             Err(meta.error("Unsupported #[mixin] attribute key"))
@@ -54,6 +63,22 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
         .to_compile_error()
         .into();
     }
+
+    let val_idx = if validate_enabled {
+        active_validation_index()
+    } else {
+        None
+    };
+
+    if let Some(idx) = val_idx
+        && let Err(err) = validate_class_ref(
+            idx,
+            &target_class,
+            proc_macro2::Span::call_site(),
+            "#[mixin(target = ...)]",
+        ) {
+            return err.to_compile_error().into();
+        }
 
     let mut module = parse_macro_input!(item as ItemMod);
     let mod_name_str = module.ident.to_string();
@@ -81,6 +106,8 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
             let mut field_name: Option<String> = None;
             let mut arg_index: Option<i32> = None;
             let mut ordinal: Option<i32> = None;
+            let mut hook_optional = false;
+            let mut hook_validate = true;
 
             let mut retained_attrs = Vec::new();
             for attr in func.attrs.drain(..) {
@@ -123,6 +150,10 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
                             arg_index = Some(nested.value()?.parse::<syn::LitInt>()?.base10_parse()?);
                         } else if nested.path.is_ident("ordinal") {
                             ordinal = Some(nested.value()?.parse::<syn::LitInt>()?.base10_parse()?);
+                        } else if nested.path.is_ident("optional") {
+                            hook_optional = nested.value()?.parse::<syn::LitBool>()?.value();
+                        } else if nested.path.is_ident("validate") {
+                            hook_validate = nested.value()?.parse::<syn::LitBool>()?.value();
                         }
                         Ok(())
                     });
@@ -134,12 +165,45 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
                 continue;
             };
 
+            if let Some(idx) = val_idx
+                && hook_validate && !hook_optional {
+                    let span = func.sig.ident.span();
+                    match k {
+                        MixinMethodKind::Accessor => {
+                            if let Some(ref f_name) = field_name
+                                && let Err(err) = validate_field_ref(
+                                    idx,
+                                    &target_class,
+                                    f_name,
+                                    span,
+                                    "#[accessor]",
+                                ) {
+                                    return err.to_compile_error().into();
+                                }
+                        }
+                        _ => {
+                            if !target_method.is_empty()
+                                && let Err(err) = validate_method_ref(
+                                    idx,
+                                    std::slice::from_ref(&target_class),
+                                    &target_method,
+                                    Some(&target_desc),
+                                    span,
+                                    "#[mixin] hook",
+                                ) {
+                                    return err.to_compile_error().into();
+                                }
+                        }
+                    }
+                }
+
             let fn_ident = &func.sig.ident;
             let fn_name = format!("{mod_name_str}_{}", fn_ident);
             let jni_sym = jni_symbol_name(&tramp_internal, &fn_name);
             let jni_ident = format_ident!("{}", jni_sym);
-            let returns_result = !matches!(func.sig.output, ReturnType::Default);
-            let arg_count = func.sig.inputs.len();
+            let ret_style = classify_return_style(&func.sig.output);
+            let inputs: Vec<&syn::FnArg> = func.sig.inputs.iter().collect();
+            let arg_count = inputs.len();
 
             methods_meta.push(MixinMethodMeta {
                 kind: k,
@@ -157,15 +221,53 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
 
             match k {
                 MixinMethodKind::Inject => {
-                    let call_stmt = match (arg_count, returns_result) {
-                        (3, true) => quote! { #fn_ident(&mut ctx, this_obj, cb)?; },
-                        (3, false) => quote! { #fn_ident(&mut ctx, this_obj, cb); },
-                        (_, true) => quote! { #fn_ident(&mut ctx, this_obj, cb, &args_vec)?; },
-                        (_, false) => quote! { #fn_ident(&mut ctx, this_obj, cb, &args_vec); },
+                    let (this_stmt, this_expr) = match build_this_binding(inputs.get(1).copied()) {
+                        Ok(b) => b,
+                        Err(e) => return e.to_compile_error().into(),
+                    };
+                    let cb_is_ref = inputs
+                        .get(2)
+                        .and_then(|a| match a {
+                            syn::FnArg::Typed(pt) => Some(is_ref_type(&pt.ty)),
+                            _ => None,
+                        })
+                        .unwrap_or(false);
+                    let cb_expr = if cb_is_ref {
+                        quote! { &cb }
+                    } else {
+                        quote! { cb }
+                    };
+                    let legacy_slice = arg_count == 4
+                        && matches!(inputs.get(3), Some(syn::FnArg::Typed(pt)) if is_jobject_slice_arg(&pt.ty));
+                    let body_call = if legacy_slice {
+                        let raw_call = quote! { #fn_ident(&mut ctx, #this_expr, #cb_expr, &args_vec) };
+                        let ret_wrapped = wrap_return_to_jobject(ret_style, raw_call);
+                        quote! {
+                            #this_stmt
+                            #ret_wrapped
+                        }
+                    } else {
+                        let (arg_stmts, call_exprs) = match build_typed_args_extraction(
+                            &func.sig,
+                            3,
+                            &target_desc,
+                            true,
+                        ) {
+                            Ok(v) => v,
+                            Err(e) => return e.to_compile_error().into(),
+                        };
+                        let raw_call =
+                            quote! { #fn_ident(&mut ctx, #this_expr, #cb_expr, #(#call_exprs),*) };
+                        let ret_wrapped = wrap_return_to_jobject(ret_style, raw_call);
+                        quote! {
+                            #this_stmt
+                            #(#arg_stmts)*
+                            #ret_wrapped
+                        }
                     };
                     generated_trampolines.push(quote! {
                         #[unsafe(no_mangle)]
-                        #[allow(non_snake_case)]
+                        #[allow(non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
                         pub extern "system" fn #jni_ident(
                             mut env: ::fabric_rs::jni::JNIEnv,
                             _class: ::fabric_rs::jni::objects::JClass,
@@ -174,26 +276,53 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
                             args_raw: ::fabric_rs::jni::sys::jobjectArray,
                         ) {
                             ::fabric_rs::panic_guard::catch_and_throw_unit(&mut env, |env| {
-                                let this_obj = unsafe { ::fabric_rs::jni::objects::JObject::from_raw(this_raw) };
                                 let ci_obj = unsafe { ::fabric_rs::jni::objects::JObject::from_raw(ci_raw) };
                                 let cb = ::fabric_rs::mixin::CallbackInfo::from_raw(ci_obj);
                                 let args_vec = ::fabric_rs::events::extract_jobject_array(env, args_raw)?;
                                 let mut ctx = ::fabric_rs::JvmContext::from_env_ref(env);
-                                #call_stmt
+                                let _ignored = (|| -> Result<::fabric_rs::jni::objects::JObject, ::fabric_rs::FabricError> {
+                                    #body_call
+                                })()?;
                                 Ok::<(), ::fabric_rs::FabricError>(())
                             });
                         }
                     });
                 }
                 MixinMethodKind::Redirect | MixinMethodKind::WrapOperation => {
-                    let call_stmt = if returns_result {
-                        quote! { #fn_ident(&mut ctx, this_obj, &args_vec)? }
+                    let (this_stmt, this_expr) = match build_this_binding(inputs.get(1).copied()) {
+                        Ok(b) => b,
+                        Err(e) => return e.to_compile_error().into(),
+                    };
+                    let legacy_slice = arg_count == 3
+                        && matches!(inputs.get(2), Some(syn::FnArg::Typed(pt)) if is_jobject_slice_arg(&pt.ty));
+                    let body_call = if legacy_slice {
+                        let raw_call = quote! { #fn_ident(&mut ctx, #this_expr, &args_vec) };
+                        let ret_wrapped = wrap_return_to_jobject(ret_style, raw_call);
+                        quote! {
+                            #this_stmt
+                            #ret_wrapped
+                        }
                     } else {
-                        quote! { #fn_ident(&mut ctx, this_obj, &args_vec) }
+                        let (arg_stmts, call_exprs) = match build_typed_args_extraction(
+                            &func.sig,
+                            2,
+                            &target_desc,
+                            false,
+                        ) {
+                            Ok(v) => v,
+                            Err(e) => return e.to_compile_error().into(),
+                        };
+                        let raw_call = quote! { #fn_ident(&mut ctx, #this_expr, #(#call_exprs),*) };
+                        let ret_wrapped = wrap_return_to_jobject(ret_style, raw_call);
+                        quote! {
+                            #this_stmt
+                            #(#arg_stmts)*
+                            #ret_wrapped
+                        }
                     };
                     generated_trampolines.push(quote! {
                         #[unsafe(no_mangle)]
-                        #[allow(non_snake_case)]
+                        #[allow(non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
                         pub extern "system" fn #jni_ident(
                             mut env: ::fabric_rs::jni::JNIEnv,
                             _class: ::fabric_rs::jni::objects::JClass,
@@ -201,11 +330,9 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
                             args_raw: ::fabric_rs::jni::sys::jobjectArray,
                         ) -> ::fabric_rs::jni::sys::jobject {
                             ::fabric_rs::panic_guard::catch_and_throw_obj(&mut env, |env| {
-                                let this_obj = unsafe { ::fabric_rs::jni::objects::JObject::from_raw(this_raw) };
                                 let args_vec = ::fabric_rs::events::extract_jobject_array(env, args_raw)?;
                                 let mut ctx = ::fabric_rs::JvmContext::from_env_ref(env);
-                                let res: ::fabric_rs::jni::objects::JObject = #call_stmt;
-                                Ok::<_, ::fabric_rs::FabricError>(res)
+                                #body_call
                             })
                         }
                     });
@@ -213,14 +340,24 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
                 MixinMethodKind::ModifyArg
                 | MixinMethodKind::ModifyVariable
                 | MixinMethodKind::ModifyReturnValue => {
-                    let call_stmt = if returns_result {
-                        quote! { #fn_ident(&mut ctx, this_obj, val_obj)? }
-                    } else {
-                        quote! { #fn_ident(&mut ctx, this_obj, val_obj) }
+                    let (this_stmt, this_expr) = match build_this_binding(inputs.get(1).copied()) {
+                        Ok(b) => b,
+                        Err(e) => return e.to_compile_error().into(),
                     };
+                    let (arg_stmts, call_exprs) = match build_typed_args_extraction(
+                        &func.sig,
+                        2,
+                        "",
+                        false,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => return e.to_compile_error().into(),
+                    };
+                    let raw_call = quote! { #fn_ident(&mut ctx, #this_expr, #(#call_exprs),*) };
+                    let ret_wrapped = wrap_return_to_jobject(ret_style, raw_call);
                     generated_trampolines.push(quote! {
                         #[unsafe(no_mangle)]
-                        #[allow(non_snake_case)]
+                        #[allow(non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
                         pub extern "system" fn #jni_ident(
                             mut env: ::fabric_rs::jni::JNIEnv,
                             _class: ::fabric_rs::jni::objects::JClass,
@@ -228,11 +365,11 @@ pub fn expand_mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
                             val_raw: ::fabric_rs::jni::sys::jobject,
                         ) -> ::fabric_rs::jni::sys::jobject {
                             ::fabric_rs::panic_guard::catch_and_throw_obj(&mut env, |env| {
-                                let this_obj = unsafe { ::fabric_rs::jni::objects::JObject::from_raw(this_raw) };
-                                let val_obj = unsafe { ::fabric_rs::jni::objects::JObject::from_raw(val_raw) };
+                                let args_vec = [unsafe { ::fabric_rs::jni::objects::JObject::from_raw(val_raw) }];
                                 let mut ctx = ::fabric_rs::JvmContext::from_env_ref(env);
-                                let res: ::fabric_rs::jni::objects::JObject = #call_stmt;
-                                Ok::<_, ::fabric_rs::FabricError>(res)
+                                #this_stmt
+                                #(#arg_stmts)*
+                                #ret_wrapped
                             })
                         }
                     });

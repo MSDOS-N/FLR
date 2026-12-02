@@ -20,14 +20,17 @@ pub mod jvm_writer;
 pub mod mixin_gen;
 /// Rust wrapper struct/method code emitter backing `bind_class!` and `cargo fabric bindings`.
 pub mod rust_emitter;
+/// Automatic CFG dataflow bytecode analyzer for `StackMapTable` and frame limits.
+pub mod stack_map;
 /// Custom Java subclass `.class` and `SubclassTrampolines` generators.
 pub mod subclass_gen;
 
 pub use bootstrap_gen::{generate_native_bridge, generate_rust_bootstrap, relocate_runtime_loader};
 pub use class_reader::{build_sdk_index_from_jars, parse_class_bytes, relocate_class_bytes};
 pub use jvm_writer::{
-    access_flags, opcodes, Annotation, ClassWriter, CodeWriter, ElementValue, FieldWriter,
-    LabelId, MethodWriter, VerificationType,
+    access_flags, opcodes, Annotation, BootstrapMethod, ClassWriter, CodeWriter, ElementValue,
+    ExceptionHandler, FieldWriter, InnerClassEntry, LabelId, MethodHandleKind, MethodWriter,
+    VerificationType,
 };
 pub use mixin_gen::{generate_mixin_class, generate_mixins_json, generate_refmap_json};
 pub use rust_emitter::emit_rust_binding;

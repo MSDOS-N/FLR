@@ -4,10 +4,15 @@ use fabric_rs_core::metadata::{
 };
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn::{parse_macro_input, Item, ItemMod, ReturnType};
+use syn::{parse_macro_input, Item, ItemMod};
 
 use crate::context::project_context;
 use crate::section::emit_metadata_static;
+use crate::validate::{
+    active_validation_index, build_this_binding, build_typed_args_extraction,
+    classify_return_style, is_i64_type, is_jobject_slice_arg, validate_class_ref,
+    validate_constructor_ref, validate_field_ref, validate_method_ref, wrap_return_to_jobject,
+};
 
 fn to_pascal_case(s: &str) -> String {
     s.split('_')
@@ -29,6 +34,8 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut constructors: Vec<String> = Vec::new();
     let mut super_specs: Vec<String> = Vec::new();
     let mut has_handle = true;
+    let mut validate_enabled = true;
+    let mut class_signature: Option<String> = None;
 
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("extends") {
@@ -39,6 +46,12 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
             Ok(())
         } else if meta.path.is_ident("has_handle") {
             has_handle = meta.value()?.parse::<syn::LitBool>()?.value();
+            Ok(())
+        } else if meta.path.is_ident("validate") {
+            validate_enabled = meta.value()?.parse::<syn::LitBool>()?.value();
+            Ok(())
+        } else if meta.path.is_ident("signature") {
+            class_signature = Some(meta.value()?.parse::<syn::LitStr>()?.value());
             Ok(())
         } else if meta.path.is_ident("interfaces") {
             let value = meta.value()?;
@@ -91,6 +104,46 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into();
     }
 
+    let val_idx = if validate_enabled {
+        active_validation_index()
+    } else {
+        None
+    };
+
+    let mut owner_hierarchy = vec![extends.clone()];
+    owner_hierarchy.extend(interfaces.iter().cloned());
+
+    if let Some(idx) = val_idx {
+        if let Err(err) = validate_class_ref(
+            idx,
+            &extends,
+            proc_macro2::Span::call_site(),
+            "#[subclass(extends = ...)]",
+        ) {
+            return err.to_compile_error().into();
+        }
+        for iface in &interfaces {
+            if let Err(err) = validate_class_ref(
+                idx,
+                iface,
+                proc_macro2::Span::call_site(),
+                "#[subclass(interfaces)]",
+            ) {
+                return err.to_compile_error().into();
+            }
+        }
+        for ctor in &constructors {
+            if let Err(err) = validate_constructor_ref(
+                idx,
+                &extends,
+                ctor,
+                proc_macro2::Span::call_site(),
+            ) {
+                return err.to_compile_error().into();
+            }
+        }
+    }
+
     let mut module = parse_macro_input!(item as ItemMod);
     let mod_name_str = module.ident.to_string();
     let ctx = project_context();
@@ -125,6 +178,17 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
         let bridge_name = format!("flrSuper_{alias}");
         let fn_ident = format_ident!("super_{}", alias);
         let desc_owned = desc.trim().to_string();
+        if let Some(idx) = val_idx
+            && let Err(err) = validate_method_ref(
+                idx,
+                &owner_hierarchy,
+                &m_name,
+                Some(&desc_owned),
+                proc_macro2::Span::call_site(),
+                "#[subclass(super_methods)]",
+            ) {
+                return err.to_compile_error().into();
+            }
         super_calls_meta.push(SubclassSuperCallMeta {
             bridge_name: bridge_name.clone(),
             method_name: m_name,
@@ -151,6 +215,9 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
             let mut override_desc: Option<String> = None;
             let mut is_static = false;
             let mut super_call = false;
+            let mut hook_optional = false;
+            let mut hook_validate = true;
+            let mut method_signature: Option<String> = None;
 
             let mut retained = Vec::new();
             for attr in func.attrs.drain(..) {
@@ -165,6 +232,12 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
                                 is_static = nested.value()?.parse::<syn::LitBool>()?.value();
                             } else if nested.path.is_ident("super_call") || nested.path.is_ident("call_super") {
                                 super_call = nested.value()?.parse::<syn::LitBool>()?.value();
+                            } else if nested.path.is_ident("optional") {
+                                hook_optional = nested.value()?.parse::<syn::LitBool>()?.value();
+                            } else if nested.path.is_ident("validate") {
+                                hook_validate = nested.value()?.parse::<syn::LitBool>()?.value();
+                            } else if nested.path.is_ident("signature") {
+                                method_signature = Some(nested.value()?.parse::<syn::LitStr>()?.value());
                             }
                             Ok(())
                         });
@@ -179,12 +252,25 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
                 continue;
             };
             let m_desc = override_desc.unwrap_or_else(|| "()V".to_string());
+            if let Some(idx) = val_idx
+                && hook_validate && !hook_optional
+                    && let Err(err) = validate_method_ref(
+                        idx,
+                        &owner_hierarchy,
+                        &m_name,
+                        Some(&m_desc),
+                        func.sig.ident.span(),
+                        "#[override_method]",
+                    ) {
+                        return err.to_compile_error().into();
+                    }
             let fn_ident = &func.sig.ident;
             let tramp_fn = format!("{mod_name_str}_{}", fn_ident);
             let jni_sym = jni_symbol_name(&tramp_internal, &tramp_fn);
             let jni_ident = format_ident!("{}", jni_sym);
-            let returns_result = !matches!(func.sig.output, ReturnType::Default);
-            let arg_count = func.sig.inputs.len();
+            let ret_style = classify_return_style(&func.sig.output);
+            let inputs: Vec<&syn::FnArg> = func.sig.inputs.iter().collect();
+            let arg_count = inputs.len();
 
             if super_call && !is_static {
                 let bridge_name = format!("flrSuper_{fn_ident}");
@@ -209,22 +295,64 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
 
             methods_meta.push(SubclassMethodMeta {
                 method_name: m_name,
-                descriptor: m_desc,
+                descriptor: m_desc.clone(),
                 jni_symbol: format!("trampoline:{tramp_fn}"),
                 is_static,
                 pass_super_handle: super_call,
+                signature: method_signature,
             });
 
-            let call_stmt = match (arg_count, returns_result) {
-                (3, true) => quote! { #fn_ident(&mut ctx, this_obj, &args_vec)? },
-                (3, false) => quote! { #fn_ident(&mut ctx, this_obj, &args_vec) },
-                (_, true) => quote! { #fn_ident(&mut ctx, handle, this_obj, &args_vec)? },
-                (_, false) => quote! { #fn_ident(&mut ctx, handle, this_obj, &args_vec) },
+            let has_handle_param = arg_count >= 3
+                && matches!(inputs.get(1), Some(syn::FnArg::Typed(pt)) if is_i64_type(&pt.ty));
+            let fixed_prefix = if has_handle_param { 3 } else { 2 };
+            let this_idx = if has_handle_param { 2 } else { 1 };
+            let (this_stmt, this_expr) = match build_this_binding(inputs.get(this_idx).copied()) {
+                Ok(b) => b,
+                Err(e) => return e.to_compile_error().into(),
+            };
+            let is_legacy_slice = arg_count == fixed_prefix + 1
+                && matches!(
+                    inputs.get(fixed_prefix),
+                    Some(syn::FnArg::Typed(pt)) if is_jobject_slice_arg(&pt.ty)
+                );
+
+            let body_call = if is_legacy_slice {
+                let raw_call = if has_handle_param {
+                    quote! { #fn_ident(&mut ctx, handle, #this_expr, &args_vec) }
+                } else {
+                    quote! { #fn_ident(&mut ctx, #this_expr, &args_vec) }
+                };
+                let ret_wrapped = wrap_return_to_jobject(ret_style, raw_call);
+                quote! {
+                    #this_stmt
+                    #ret_wrapped
+                }
+            } else {
+                let (arg_stmts, call_exprs) = match build_typed_args_extraction(
+                    &func.sig,
+                    fixed_prefix,
+                    &m_desc,
+                    false,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return e.to_compile_error().into(),
+                };
+                let raw_call = if has_handle_param {
+                    quote! { #fn_ident(&mut ctx, handle, #this_expr, #(#call_exprs),*) }
+                } else {
+                    quote! { #fn_ident(&mut ctx, #this_expr, #(#call_exprs),*) }
+                };
+                let ret_wrapped = wrap_return_to_jobject(ret_style, raw_call);
+                quote! {
+                    #this_stmt
+                    #(#arg_stmts)*
+                    #ret_wrapped
+                }
             };
 
             trampolines.push(quote! {
                 #[unsafe(no_mangle)]
-                #[allow(non_snake_case)]
+                #[allow(non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
                 pub extern "system" fn #jni_ident(
                     mut env: ::fabric_rs::jni::JNIEnv,
                     _class: ::fabric_rs::jni::objects::JClass,
@@ -233,11 +361,9 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
                     args_raw: ::fabric_rs::jni::sys::jobjectArray,
                 ) -> ::fabric_rs::jni::sys::jobject {
                     ::fabric_rs::panic_guard::catch_and_throw_obj(&mut env, |env| {
-                        let this_obj = unsafe { ::fabric_rs::jni::objects::JObject::from_raw(this_raw) };
                         let args_vec = ::fabric_rs::events::extract_jobject_array(env, args_raw)?;
                         let mut ctx = ::fabric_rs::JvmContext::from_env_ref(env);
-                        let res: ::fabric_rs::jni::objects::JObject = #call_stmt;
-                        Ok::<_, ::fabric_rs::FabricError>(res)
+                        #body_call
                     })
                 }
             });
@@ -364,6 +490,7 @@ pub fn expand_subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
         methods: methods_meta,
         super_calls: super_calls_meta,
         has_rust_handle: has_handle,
+        signature: class_signature,
     });
     let meta_static = emit_metadata_static(&meta_record);
 
@@ -380,6 +507,7 @@ pub fn expand_access_widener(attr: TokenStream, item: TokenStream) -> TokenStrea
     let mut owner = String::new();
     let mut name: Option<String> = None;
     let mut descriptor: Option<String> = None;
+    let mut validate_enabled = true;
 
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("accessible") {
@@ -406,11 +534,49 @@ pub fn expand_access_widener(attr: TokenStream, item: TokenStream) -> TokenStrea
         } else if meta.path.is_ident("desc") {
             descriptor = Some(meta.value()?.parse::<syn::LitStr>()?.value());
             Ok(())
+        } else if meta.path.is_ident("validate") {
+            validate_enabled = meta.value()?.parse::<syn::LitBool>()?.value();
+            Ok(())
         } else {
             Err(meta.error("Unsupported #[access_widener] option"))
         }
     });
     parse_macro_input!(attr with parser);
+
+    if validate_enabled && !owner.is_empty()
+        && let Some(idx) = active_validation_index() {
+            if let Err(err) = validate_class_ref(
+                idx,
+                &owner,
+                proc_macro2::Span::call_site(),
+                "#[access_widener]",
+            ) {
+                return err.to_compile_error().into();
+            }
+            if target_kind == "method" {
+                if let Some(ref m_name) = name
+                    && let Err(err) = validate_method_ref(
+                        idx,
+                        std::slice::from_ref(&owner),
+                        m_name,
+                        descriptor.as_deref(),
+                        proc_macro2::Span::call_site(),
+                        "#[access_widener(method)]",
+                    ) {
+                        return err.to_compile_error().into();
+                    }
+            } else if target_kind == "field"
+                && let Some(ref f_name) = name
+                    && let Err(err) = validate_field_ref(
+                        idx,
+                        &owner,
+                        f_name,
+                        proc_macro2::Span::call_site(),
+                        "#[access_widener(field)]",
+                    ) {
+                        return err.to_compile_error().into();
+                    }
+        }
 
     let meta_static = emit_metadata_static(&ModMetadataRecord::AccessWidener(AccessWidenerRule {
         access,

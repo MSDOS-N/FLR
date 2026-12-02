@@ -5,6 +5,36 @@ All notable changes to FLR v2 will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-01
+
+### Added
+- **Full JVM Bytecode StackMap & Java 9+ GC `Cleaner` (`fabric-rs-codegen`)**:
+  - Control-flow dataflow analyzer (`stack_map.rs`) generating valid `StackMapTable` frames across branches, loops, wide `Long`/`Double` slots, `TABLESWITCH`/`LOOKUPSWITCH`, and `try/catch` handlers (`java -Xverify:all`).
+  - Support for `Float`/`Long`/`Double`/`MethodHandle`/`MethodType`/`Dynamic`/`InvokeDynamic`, `BootstrapMethods`, `Signature`, `InnerClasses`, `NestHost`, and `NestMembers`.
+  - Automatic `java.lang.ref.Cleaner` + `LambdaMetafactory` closure reclamation in `NativeBridge`, plus Java 16+ `InvocationHandler.invokeDefault` forwarding for `default` interface methods.
+- **Runtime Memory Safety, Version Fallbacks & Hot-Reload (`fabric-rs-sdk`)**:
+  - `Borrowed<'borrow, 'local, T>` (`ctx.borrow::<T>(&obj)`) backed by `ManuallyDrop<T>` for panic/unwind-safe zero-copy borrowing, `ModRuntime` per-mod registry/cache, pinned `GlobalRef` class owners in `jni_cache`, and `active_closure_count()`.
+  - `call_with_version_fallback` distinguishing missing class/member linkage errors from real runtime exceptions, `FLR_DEBUG=1` diagnostics, `mappings_stats()`, configurable `FLR_BFS_MAX_TYPES`, and `SdkMeta` binary protocol v3 validation.
+  - Opt-in C-ABI `HotReloadSession` (`hot_reload.rs`) for swapping `cdylib` handlers in-process without restarting the JVM.
+- **Expanded Minecraft & Fabric API Coverage (`fabric_rs::api`)**:
+  - `ItemStorage`, `FluidStorage`, `BlockApiLookup`, `Storage`, `StorageView`, `LootTableEvents::modify` (`v2`/`v3`), and `ResourceLoader::register_reload_listener`.
+  - `EntityTypeBuilder`, `MobCategory`, `Mob`, `PathfinderMob`, `GoalSelector`, `Goal`, and `EntityRendererRegistry`.
+  - New `worldgen` module (`BiomeModifications`, `BiomeSelector`, `DecorationStep`).
+  - `BlockColorRegistry` (`1.20.x–1.21.11` `ColorProviderRegistry` + `26.3+` `BlockTintsFactory`), `ParticleTypes`, `Level::add_particle`, `ServerLevel::send_particles`.
+  - `MobEffect`, `MobEffectInstance`, `Potion`, `Enchantment`, `RecipeType`, `RecipeSerializer`, `LivingEntity::add_effect`.
+  - Full `api::gui`: `Slot`, `AbstractContainerMenu`, `MenuProvider::simple`, `ServerPlayer::open_menu`, `Screen`, and `ScreenEvents::{before_init, after_init, before_render, after_render, remove}`.
+  - Missing tick events (`ServerTickEvents::on_start_level_tick`, `ClientTickEvents::{on_start_tick, on_start_world_tick, on_end_world_tick}`), vanilla permission fallback in `Permissions::check`, and explicit `RenderHelpers` version guards + cross-version `fill_rect` / `draw_text`.
+- **Strict Macro Validation & Typed Hooks (`fabric-rs-macros`)**:
+  - Standalone marker macros (`#[inject]`, `#[override_method]`, etc.) emit `compile_error!` outside `#[mixin]` / `#[subclass]`.
+  - Compile-time `.flridx` verification with Levenshtein `Did you mean` diagnostics (`FLR_STRICT_VALIDATE=1` / matching `mc_version`, plus `optional = true` / `validate = false`).
+  - Typed hook arguments and return types alongside backwards-compatible `&[JObject]` slices.
+- **CLI & Packaging Upgrades (`cargo-fabric`)**:
+  - `cargo fabric watch [--server <dir>] [--hot-reload] [--once]`.
+  - Automatic `-C target-feature=+crt-static` for `cargo-xwin` / `*-windows-msvc`, `aarch64-pc-windows-msvc` & `riscv64gc-unknown-linux-gnu` target support, `--fat-jar` skipped-targets `[WARNING]` summary, `SdkMeta` protocol compatibility check, and snapshot manifest resolution.
+
+### Changed
+- Default `source_fallback` changed from `"self-contained"` to `"none"` across `BuildConfig::default()` and `cargo fabric new` (now scaffolding `fabric-rs-sdk = "0.3"`).
+
 ## [0.2.1] - 2026-11-28
 
 ### Fixed

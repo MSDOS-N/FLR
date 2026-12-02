@@ -369,22 +369,20 @@ fn ingest_jar_bytes(
         let name = file.name().to_string();
         if name.ends_with(".class") && !name.ends_with("module-info.class") && !name.ends_with("package-info.class") {
             let mut buf = Vec::with_capacity(file.size() as usize);
-            if file.read_to_end(&mut buf).is_ok() {
-                if let Ok(parsed) = parse_class_bytes(&buf) {
+            if file.read_to_end(&mut buf).is_ok()
+                && let Ok(parsed) = parse_class_bytes(&buf) {
                     if parsed.major_version > *max_major {
                         *max_major = parsed.major_version;
                     }
                     classes_raw.push((origin, parsed));
                 }
-            }
-        } else if name.starts_with("META-INF/jars/") && name.ends_with(".jar") {
-            if seen_jar_names.insert(name.clone()) {
+        } else if name.starts_with("META-INF/jars/") && name.ends_with(".jar")
+            && seen_jar_names.insert(name.clone()) {
                 let mut nested = Vec::with_capacity(file.size() as usize);
                 if file.read_to_end(&mut nested).is_ok() {
                     let _ = ingest_jar_bytes(&nested, origin, classes_raw, max_major, seen_jar_names);
                 }
             }
-        }
     }
     Ok(())
 }

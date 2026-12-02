@@ -49,8 +49,8 @@ impl Mojmap {
 
             let is_indented = raw_line.starts_with(' ') || raw_line.starts_with('\t');
             if !is_indented {
-                if let Some(body) = trimmed.strip_suffix(':') {
-                    if let Some((named_raw, obf_raw)) = body.split_once(" -> ") {
+                if let Some(body) = trimmed.strip_suffix(':')
+                    && let Some((named_raw, obf_raw)) = body.split_once(" -> ") {
                         let named = named_raw.trim().replace('.', "/");
                         let obf = obf_raw.trim().replace('.', "/");
                         named_to_obf.insert(named.clone(), obf.clone());
@@ -65,7 +65,6 @@ impl Mojmap {
                         );
                         current_obf = Some(obf);
                     }
-                }
                 continue;
             }
 
@@ -79,15 +78,12 @@ impl Mojmap {
 
             // Strip optional leading line-number prefix: `start:end:return_type name(args)`
             let mut left = left_raw.trim();
-            if let Some((maybe_start, rest1)) = left.split_once(':') {
-                if maybe_start.chars().all(|c| c.is_ascii_digit()) {
-                    if let Some((maybe_end, rest2)) = rest1.split_once(':') {
-                        if maybe_end.chars().all(|c| c.is_ascii_digit()) {
+            if let Some((maybe_start, rest1)) = left.split_once(':')
+                && maybe_start.chars().all(|c| c.is_ascii_digit())
+                    && let Some((maybe_end, rest2)) = rest1.split_once(':')
+                        && maybe_end.chars().all(|c| c.is_ascii_digit()) {
                             left = rest2.trim();
                         }
-                    }
-                }
-            }
 
             if let Some(open_paren) = left.find('(') {
                 let close_paren = left

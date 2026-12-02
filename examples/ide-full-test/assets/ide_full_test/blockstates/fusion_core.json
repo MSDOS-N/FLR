@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "ide_full_test:block/fusion_core"
+    }
+  }
+}

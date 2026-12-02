@@ -59,7 +59,7 @@ Supported flags for `cargo fabric new`:
 | `<dir>` | Target project directory | *(required)* |
 | `--id <mod_id>` | Fabric mod ID (sets `package.metadata.fabric.id` and crate name) | Directory basename (`-` → `_`) |
 | `--mc <version>` | Target Minecraft version (`toolchain.mc_version`) | `26.3` |
-| `--fabric-rs-path <path>` / `--sdk-path <path>` | Path to a local clone of `crates/fabric-rs` (otherwise uses `"0.2"` from crates.io) | crates.io `fabric-rs-sdk = "0.2"` |
+| `--fabric-rs-path <path>` / `--sdk-path <path>` | Path to a local clone of `crates/fabric-rs` (otherwise uses `"0.3"` from crates.io) | crates.io `fabric-rs-sdk = "0.3"` |
 
 Generated layout:
 
@@ -70,7 +70,7 @@ my-rust-mod/
     └── lib.rs   # #[mod_init] starter entrypoint using fabric_rs::prelude::*
 ```
 
-> **Note on package vs. library name:** Because `fabric-rs` was already taken on crates.io, your `Cargo.toml` specifies `fabric-rs-sdk = "0.2"`, while all Rust imports inside `src/` continue to use `use fabric_rs::prelude::*;`.
+> **Note on package vs. library name:** Because `fabric-rs` was already taken on crates.io, your `Cargo.toml` specifies `fabric-rs-sdk = "0.3"`, while all Rust imports inside `src/` continue to use `use fabric_rs::prelude::*;`.
 
 ---
 
@@ -141,13 +141,15 @@ cargo fabric bindings --class net.minecraft.SharedConstants
 cargo fabric bindings --class net.minecraft.world.level.block.Block --out src/gen_block.rs
 ```
 
-### Deploying to a Server or Prism Launcher
+### Deploying or Watching During Development (`deploy` / `watch`)
 
 ```bash
 cargo fabric deploy --server /path/to/Test_server --prism 26.3
+cargo fabric watch --server /path/to/Test_server --hot-reload
 ```
 
-Copies the built `.jar` (or `--jar <custom.jar>`) into `<server>/mods/` and/or `~/.local/share/PrismLauncher/instances/<name>/minecraft/mods/`.
+- `deploy` copies the built `.jar` (or `--jar <custom.jar>`) into `<server>/mods/` and/or `~/.local/share/PrismLauncher/instances/<name>/minecraft/mods/`.
+- `watch` monitors `src/`, `assets/`, `data/`, and `Cargo.toml`, automatically rebuilding/packaging and staging updated JARs (or hot-reload `cdylib` artifacts under `<server>/config/<mod_id>/hot_reload/` when `--hot-reload` is passed; pass `--once` for CI).
 
 ---
 

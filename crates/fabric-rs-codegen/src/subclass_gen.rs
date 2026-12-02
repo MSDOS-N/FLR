@@ -132,6 +132,9 @@ pub fn generate_subclass_bytes(
     };
 
     let mut cw = ClassWriter::new(&this_cls, &super_rt, ACC_PUBLIC | ACC_SUPER, java_version);
+    if let Some(sig) = &sub.signature {
+        cw.set_signature(sig.clone());
+    }
 
     for iface in &sub.interfaces {
         let iface_named = iface.replace('.', "/");
@@ -331,13 +334,18 @@ pub fn generate_subclass_bytes(
         } else {
             ACC_PUBLIC
         };
-        cw.add_method(MethodWriter {
+        let method_writer = MethodWriter {
             access_flags: flags,
             name: rt_name,
             descriptor: rt_desc,
             code: Some(code),
             annotations: Vec::new(),
-        });
+        };
+        if let Some(sig) = &m.signature {
+            cw.add_method_with_signature(method_writer, sig.clone());
+        } else {
+            cw.add_method(method_writer);
+        }
     }
 
     // Super-call bridges (`INVOKESPECIAL <super>.<method>`)

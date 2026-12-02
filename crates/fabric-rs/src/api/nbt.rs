@@ -206,3 +206,16 @@ impl<'local> ListTag<'local> {
         )?))
     }
 }
+
+impl<'local> AsRef<JObject<'local>> for ListTag<'local> {
+    fn as_ref(&self) -> &JObject<'local> {
+        &self.0
+    }
+}
+
+impl<'local> McObject<'local> for ListTag<'local> {
+    const JAVA_CLASS: &'static str = "net/minecraft/nbt/ListTag";
+    fn from_jobject(obj: JObject<'local>) -> Self {
+        Self(obj)
+    }
+}

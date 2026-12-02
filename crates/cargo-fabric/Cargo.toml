@@ -11,13 +11,17 @@ description = "Cargo build, SDK indexing, cross-compilation, and JAR packaging t
 keywords.workspace = true
 categories = ["game-development", "development-tools::cargo-plugins", "command-line-utilities"]
 
+[lib]
+name = "cargo_fabric"
+path = "src/lib.rs"
+
 [[bin]]
 name = "cargo-fabric"
 path = "src/main.rs"
 
 [dependencies]
-fabric-rs-core = { version = "0.2.4", path = "../fabric-rs-core" }
-fabric-rs-codegen = { version = "0.2.4", path = "../fabric-rs-codegen" }
+fabric-rs-core = { version = "0.3.0", path = "../fabric-rs-core" }
+fabric-rs-codegen = { version = "0.3.0", path = "../fabric-rs-codegen" }
 cargo_metadata.workspace = true
 serde.workspace = true
 serde_json.workspace = true

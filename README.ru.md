@@ -75,7 +75,7 @@ flowchart LR
 | [`crates/fabric-rs-codegen`](crates/fabric-rs-codegen) | [`fabric-rs-codegen`](https://crates.io/crates/fabric-rs-codegen) | `fabric_rs_codegen` | Генератор JVM `.class` (`StackMapTable`), индексатор SDK-JAR, генератор биндингов |
 | [`crates/fabric-rs-core`](crates/fabric-rs-core) | [`fabric-rs-core`](https://crates.io/crates/fabric-rs-core) | `fabric_rs_core` | Дескрипторы, парсеры Tiny v1/v2 и Mojmap, ремаппер Access Widener, схема `Cargo.toml` и записи `FLRMET02` |
 
-> **Примечание об имени пакета:** так как имя `fabric-rs` на `crates.io` уже занято сторонней библиотекой, пакет SDK публикуется под именем **`fabric-rs-sdk`**, но экспортирует библиотеку `[lib] name = "fabric_rs"`. В `Cargo.toml` указывайте `fabric-rs-sdk = "0.2"`, а в Rust-коде используйте `use fabric_rs::prelude::*;`.
+> **Примечание об имени пакета:** так как имя `fabric-rs` на `crates.io` уже занято сторонней библиотекой, пакет SDK публикуется под именем **`fabric-rs-sdk`**, но экспортирует библиотеку `[lib] name = "fabric_rs"`. В `Cargo.toml` указывайте `fabric-rs-sdk = "0.3"`, а в Rust-коде используйте `use fabric_rs::prelude::*;`.
 
 ---
 
@@ -118,7 +118,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-fabric-rs-sdk = "0.2"
+fabric-rs-sdk = "0.3"
 
 [package.metadata.fabric]
 id = "my_mod"
@@ -129,7 +129,7 @@ environment = "*"
 mc_version = "26.3"
 
 [package.metadata.fabric.build]
-source_fallback = "self-contained"
+source_fallback = "none"
 ```
 
 ### 3. Код мода (`src/lib.rs`)
@@ -184,11 +184,12 @@ cargo fabric deploy --server /path/to/fabric-server --prism 26.3
 
 | Документ | Содержание |
 | :--- | :--- |
-| [Getting Started](docs/getting-started.md) | Требования, команды CLI (`new`, `sync`, `build`, `deploy`, `inspect`, `bindings`) и разбор `showcase-mod` |
+| [Getting Started](docs/getting-started.md) | Требования, команды CLI (`new`, `sync`, `build`, `watch`, `deploy`, `inspect`, `bindings`) и разбор `showcase-mod` |
 | [Cargo Manifest Reference](docs/cargo-manifest.md) | Полный справочник `[package.metadata.fabric]`, автопоиск JAR, выбор Java bytecode версии |
 | [Modding API Guide](docs/modding-api.md) | `JvmContext`, `GlobalObject`, точки входа, реестры, мир, NBT, команды Brigadier, события, сеть, клиент |
-| [Mixins, Subclasses & `bind_class!`](docs/mixins-and-subclasses.md) | Mixin-инжекторы, наследование Java-классов на Rust, Access Wideners, генерация биндингов из `.flridx` |
-| [Cross-Compilation & Fallback](docs/cross-compilation.md) | Мультиплатформенные fat JAR, статический CRT под Windows x86-64 (`cargo-xwin`), `cargo-zigbuild`, `source_fallback` |
+| [Mixins, Subclasses & `bind_class!`](docs/mixins-and-subclasses.md) | Mixin-инжекторы, типизированные параметры, валидация по `.flridx`, наследование Java-классов на Rust и Access Wideners |
+| [Cross-Compilation & Fallback](docs/cross-compilation.md) | Мультиплатформенные fat JAR, статический CRT под Windows MSVC (`cargo-xwin`), `cargo-zigbuild`, `riscv64`, `source_fallback` |
+| [Version Compatibility Matrix](docs/compatibility-matrix.md) | Матрица версий MC `1.20.1–26.3+` и снапшотов, `RenderHelpers`, безопасные заимствования `ctx.borrow()` |
 | [Architecture Internals](docs/architecture.md) | Секции `FLRMET02`, генератор `.class` с `StackMapTable`, tree-shaking маппингов `FLRMAP02`, изоляция модов |
 | [Publishing Guide](docs/publishing.md) | Порядок публикации 5 крейтов на `crates.io`, проверки перед релизом и публикация на GitHub |
 

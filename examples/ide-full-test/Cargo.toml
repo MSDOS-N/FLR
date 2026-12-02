@@ -1,0 +1,35 @@
+[package]
+name = "ide-full-test"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fabric-rs-sdk = { path = "../../crates/fabric-rs" }
+serde = { version = "1", features = ["derive"] }
+
+[package.metadata.fabric]
+id = "ide_full_test"
+name = "IDE Full Test Mod"
+description = "Comprehensive FLR Studio IDE test mod exercising Rust LSP, Blueprints, 3D Studio, Pixel Editor, Datapacks, Localization, Shaders, Runner, and Debugger."
+environment = "*"
+
+[package.metadata.fabric.depends]
+fabricloader = ">=0.16.0"
+
+[package.metadata.fabric.toolchain]
+mc_version = "26.3"
+fabric_loader = "0.16.10"
+fabric_api = "*"
+
+[package.metadata.fabric.build]
+targets = ["x86_64-unknown-linux-gnu"]
+source_fallback = "thin"
+
+[package.metadata.fabric.bindings]
+packages = ["net.minecraft.world.item"]

@@ -13,6 +13,18 @@ mod entrypoints;
 mod mixins;
 mod section;
 mod subclasses;
+mod validate;
+
+fn marker_outside_parent_error(attr_name: &str) -> TokenStream {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        format!(
+            "#[{attr_name}] is a marker attribute that can only be used on functions inside a #[mixin] or #[subclass] module"
+        ),
+    )
+    .to_compile_error()
+    .into()
+}
 
 /// Registers a Fabric `main` entrypoint (`net.fabricmc.api.ModInitializer`).
 ///
@@ -78,50 +90,50 @@ pub fn mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Attributes: `method`, `desc`, `at` (e.g. `"HEAD"`, `"RETURN"`, `"INVOKE"`), `at_value` / `target`,
 /// `cancellable`, and `ordinal`.
 #[proc_macro_attribute]
-pub fn inject(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn inject(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("inject")
 }
 
 /// Marks a hook function inside a [`mixin`] module as `@Redirect`.
 #[proc_macro_attribute]
-pub fn redirect(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn redirect(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("redirect")
 }
 
 /// Marks a hook function inside a [`mixin`] module as `@ModifyArg`.
 #[proc_macro_attribute]
-pub fn modify_arg(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn modify_arg(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("modify_arg")
 }
 
 /// Marks a hook function inside a [`mixin`] module as `@ModifyVariable`.
 #[proc_macro_attribute]
-pub fn modify_variable(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn modify_variable(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("modify_variable")
 }
 
 /// Marks a hook function inside a [`mixin`] module as `@ModifyReturnValue`.
 #[proc_macro_attribute]
-pub fn modify_return_value(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn modify_return_value(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("modify_return_value")
 }
 
 /// Marks a hook function inside a [`mixin`] module as `@WrapOperation`.
 #[proc_macro_attribute]
-pub fn wrap_operation(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn wrap_operation(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("wrap_operation")
 }
 
 /// Declares a Mixin `@Accessor` field getter/setter inside a [`mixin`] module.
 #[proc_macro_attribute]
-pub fn accessor(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn accessor(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("accessor")
 }
 
 /// Declares a Mixin `@Invoker` target method caller inside a [`mixin`] module.
 #[proc_macro_attribute]
-pub fn invoker(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn invoker(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("invoker")
 }
 
 /// Generates a concrete JVM subclass compiled at package time by `cargo-fabric`.
@@ -138,10 +150,10 @@ pub fn subclass(attr: TokenStream, item: TokenStream) -> TokenStream {
     subclasses::expand_subclass(attr, item)
 }
 
-/// Overrides a JVM method inside a [`subclass`] module (`name = "..."`, `desc = "..."`, `static_method`, `super_call`).
+/// Overrides a JVM method inside a [`subclass`] module (`name = "..."`, `desc = "..."`, `static_method`, `super_call`, `optional`, `signature`).
 #[proc_macro_attribute]
-pub fn override_method(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    item
+pub fn override_method(_attr: TokenStream, _item: TokenStream) -> TokenStream {
+    marker_outside_parent_error("override_method")
 }
 
 /// Emits an Access Widener rule merged into `<mod_id>.accesswidener` and automatically remapped.

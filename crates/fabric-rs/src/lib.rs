@@ -1,7 +1,7 @@
 //! Universal Rust compatibility layer and modding SDK for Minecraft **Fabric Loader** and **Fabric API**.
 //!
 //! > **Package vs. Library Name:** Published on `crates.io` as `fabric-rs-sdk` (with `[lib] name = "fabric_rs"`).
-//! > Add `fabric-rs-sdk = "0.2"` to `Cargo.toml`, and import items with `use fabric_rs::prelude::*;`.
+//! > Add `fabric-rs-sdk = "0.3"` to `Cargo.toml`, and import items with `use fabric_rs::prelude::*;`.
 //!
 //! # Architecture Overview
 //!
@@ -54,19 +54,30 @@ pub use jni;
 pub mod api;
 pub mod error;
 pub mod events;
+pub mod hot_reload;
 pub mod jni_cache;
 pub mod mappings;
 pub mod mixin;
 pub mod panic_guard;
 pub mod runtime;
 
+/// Crate semver version of `fabric-rs-sdk`.
+pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Binary linker metadata protocol version expected by `cargo-fabric`.
+pub const PROTOCOL_VERSION: u16 = fabric_rs_core::FLR_PROTOCOL_VERSION;
+
 pub use error::FabricError;
-pub use events::{create_dynamic_proxy, register_fabric_event, void_closure, RustEventClosure};
+pub use events::{
+    active_closure_count, create_dynamic_proxy, register_fabric_event, void_closure,
+    RustEventClosure,
+};
 pub use jni_cache::{
     CachedClass, CachedFieldId, CachedMethodId, CachedStaticFieldId, CachedStaticMethodId,
 };
 pub use mixin::{CallbackInfo, CallbackInfoReturnable};
-pub use runtime::{EnvType, GlobalHandle, GlobalObject, JvmContext, McObject};
+pub use runtime::{
+    Borrowed, EnvType, GlobalHandle, GlobalObject, JvmContext, McObject, ModRuntime,
+};
 
 /// Convenience re-exports of core runtime types, API wrappers, and proc-macros.
 pub mod prelude {
@@ -74,7 +85,9 @@ pub mod prelude {
     pub use crate::error::FabricError;
     pub use crate::events::{create_dynamic_proxy, register_fabric_event, void_closure};
     pub use crate::mixin::{CallbackInfo, CallbackInfoReturnable};
-    pub use crate::runtime::{EnvType, GlobalHandle, GlobalObject, JvmContext, McObject};
+    pub use crate::runtime::{
+        Borrowed, EnvType, GlobalHandle, GlobalObject, JvmContext, McObject, ModRuntime,
+    };
     pub use fabric_rs_macros::{
         access_widener, accessor, bind_class, client_init, entrypoint, id, inject, invoker, mixin,
         mod_init, modify_arg, modify_return_value, modify_variable, override_method, pre_launch,

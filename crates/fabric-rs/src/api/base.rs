@@ -17,7 +17,7 @@ pub const DEFAULT_NAMESPACE: &str = "minecraft";
 /// or `net/minecraft/resources/ResourceLocation` on <= 1.21.x).
 pub fn identifier_java_class(ctx: &mut JvmContext<'_>) -> &'static str {
     static IDENT_CLASS: OnceLock<&'static str> = OnceLock::new();
-    *IDENT_CLASS.get_or_init(|| {
+    IDENT_CLASS.get_or_init(|| {
         if ctx.has_class("net/minecraft/resources/Identifier") {
             "net/minecraft/resources/Identifier"
         } else {

@@ -1,6 +1,7 @@
 //! Dynamic JVM `Proxy` creation and Fabric `Event<T>` registration backed by `NativeBridge`.
 
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 
 use fabric_rs_core::metadata::META_MAGIC_HEADER;
 use jni::objects::{JClass, JObject, JObjectArray, JValue};
@@ -38,12 +39,61 @@ static BRIDGE_META_MARKER: [u8; 8 + 4 + 28] = {
 };
 
 static BRIDGE_REGISTERED: OnceLock<bool> = OnceLock::new();
+static ACTIVE_CLOSURES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+
+fn active_closures() -> &'static Mutex<HashSet<usize>> {
+    ACTIVE_CLOSURES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Returns the number of currently live dynamic-proxy Rust closures awaiting JVM GC cleanup.
+pub fn active_closure_count() -> usize {
+    active_closures().lock().map(|g| g.len()).unwrap_or(0)
+}
+
+fn track_handler_ptr(handler: ClosureHandler) -> jlong {
+    let raw_ptr = Box::into_raw(Box::new(handler)) as usize;
+    if let Ok(mut guard) = active_closures().lock() {
+        guard.insert(raw_ptr);
+    }
+    raw_ptr as jlong
+}
+
+fn reclaim_closure_ptr(raw: jlong) -> bool {
+    if raw == 0 {
+        return false;
+    }
+    let key = raw as usize;
+    let removed = active_closures()
+        .lock()
+        .map(|mut g| g.remove(&key))
+        .unwrap_or(false);
+    if removed {
+        unsafe {
+            drop(Box::from_raw(key as *mut ClosureHandler));
+        }
+        true
+    } else {
+        false
+    }
+}
 
 pub type RustEventClosure = Box<
     dyn for<'a> FnMut(&mut JNIEnv<'a>, &[JObject<'a>]) -> Result<JObject<'a>, FabricError>
         + Send
         + 'static,
 >;
+
+/// Multi-method dynamic proxy closure receiving `(env, method_name, args)`.
+pub type RustNamedClosure = Box<
+    dyn for<'a> FnMut(&mut JNIEnv<'a>, &str, &[JObject<'a>]) -> Result<JObject<'a>, FabricError>
+        + Send
+        + 'static,
+>;
+
+enum ClosureHandler {
+    Simple(RustEventClosure),
+    Named(RustNamedClosure),
+}
 
 pub fn void_closure(
     mut f: impl for<'a> FnMut(&mut JNIEnv<'a>, &[JObject<'a>]) -> Result<(), FabricError>
@@ -71,13 +121,12 @@ pub fn extract_jobject_array<'local>(
     if raw.is_null() {
         return Ok(Vec::new());
     }
-    let arr = unsafe { JObjectArray::from_raw(raw) };
-    let len = env.get_array_length(&arr)?;
+    let arr = std::mem::ManuallyDrop::new(unsafe { JObjectArray::from_raw(raw) });
+    let len = env.get_array_length(&*arr)?;
     let mut out = Vec::with_capacity(len as usize);
     for idx in 0..len {
-        out.push(env.get_object_array_element(&arr, idx)?);
+        out.push(env.get_object_array_element(&*arr, idx)?);
     }
-    std::mem::forget(arr);
     Ok(out)
 }
 
@@ -89,12 +138,22 @@ fn ensure_bridge_registered<'local>(env: &mut JNIEnv<'local>) -> Result<JClass<'
     let cls = env.find_class(&bridge_internal)?;
 
     if BRIDGE_REGISTERED.get().is_none() {
-        let method = NativeMethod {
+        let mut methods = vec![NativeMethod {
             name: "invokeNativeClosure".into(),
             sig: "(JLjava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;".into(),
             fn_ptr: native_invoke_closure as *mut std::ffi::c_void,
-        };
-        env.register_native_methods(&cls, &[method])?;
+        }];
+        let has_drop = env.get_static_method_id(&cls, "nativeDropClosure", "(J)V").is_ok();
+        if has_drop {
+            methods.push(NativeMethod {
+                name: "nativeDropClosure".into(),
+                sig: "(J)V".into(),
+                fn_ptr: native_drop_closure as *mut std::ffi::c_void,
+            });
+        } else {
+            crate::mappings::debug_log_and_clear_exception(env, "NativeBridge::nativeDropClosure");
+        }
+        env.register_native_methods(&cls, &methods)?;
         let _ = BRIDGE_REGISTERED.set(true);
     }
 
@@ -102,14 +161,45 @@ fn ensure_bridge_registered<'local>(env: &mut JNIEnv<'local>) -> Result<JClass<'
 }
 
 /// Creates a Java `Proxy` implementing `interface_name` and forwarding invocations to `closure`.
+/// On Java 9+, `NativeBridge` registers a `Cleaner` callback that drops the boxed closure via
+/// `nativeDropClosure` when the JVM collects the proxy.
 pub fn create_dynamic_proxy<'local>(
     env: &mut JNIEnv<'local>,
     interface_name: &str,
     closure: RustEventClosure,
 ) -> Result<JObject<'local>, FabricError> {
+    create_proxy_with_handler(env, interface_name, ClosureHandler::Simple(closure))
+}
+
+/// Creates a Java `Proxy` implementing `interface_name` and routing invocations by Java method name.
+pub fn create_named_dynamic_proxy<'local>(
+    env: &mut JNIEnv<'local>,
+    interface_name: &str,
+    closure: impl for<'a> FnMut(&mut JNIEnv<'a>, &str, &[JObject<'a>]) -> Result<JObject<'a>, FabricError>
+        + Send
+        + 'static,
+) -> Result<JObject<'local>, FabricError> {
+    create_proxy_with_handler(
+        env,
+        interface_name,
+        ClosureHandler::Named(Box::new(closure)),
+    )
+}
+
+fn create_proxy_with_handler<'local>(
+    env: &mut JNIEnv<'local>,
+    interface_name: &str,
+    handler: ClosureHandler,
+) -> Result<JObject<'local>, FabricError> {
     let bridge_cls = ensure_bridge_registered(env)?;
-    let thin_ptr = Box::into_raw(Box::new(closure)) as jlong;
-    let bridge_obj = env.new_object(&bridge_cls, "(J)V", &[JValue::Long(thin_ptr)])?;
+    let thin_ptr = track_handler_ptr(handler);
+    let bridge_obj = match env.new_object(&bridge_cls, "(J)V", &[JValue::Long(thin_ptr)]) {
+        Ok(obj) => obj,
+        Err(e) => {
+            reclaim_closure_ptr(thin_ptr);
+            return Err(e.into());
+        }
+    };
 
     let class_loader = env
         .call_method(&bridge_cls, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
@@ -184,15 +274,31 @@ extern "system" fn native_invoke_closure(
     _class: JClass,
     closure_ptr: jlong,
     _proxy: jobject,
-    _method: jobject,
+    method: jobject,
     args_raw: jobjectArray,
 ) -> jobject {
     panic_guard::catch_and_throw_obj(&mut env, |env| {
         if closure_ptr == 0 {
             return Ok(JObject::null());
         }
-        let closure = unsafe { &mut *(closure_ptr as *mut RustEventClosure) };
+        let handler = unsafe { &mut *(closure_ptr as *mut ClosureHandler) };
         let args = extract_jobject_array(env, args_raw)?;
-        closure(env, &args)
+        match handler {
+            ClosureHandler::Simple(closure) => closure(env, &args),
+            ClosureHandler::Named(closure) => {
+                let method_obj = std::mem::ManuallyDrop::new(unsafe { JObject::from_raw(method) });
+                let name_obj = env
+                    .call_method(&*method_obj, "getName", "()Ljava/lang/String;", &[])?
+                    .l()?;
+                let name: String = env.get_string(&jni::objects::JString::from(name_obj))?.into();
+                closure(env, &name, &args)
+            }
+        }
     })
+}
+
+extern "system" fn native_drop_closure(_env: JNIEnv, _class: JClass, closure_ptr: jlong) {
+    panic_guard::catch_unwind_cleanup("NativeBridge.nativeDropClosure", || {
+        reclaim_closure_ptr(closure_ptr);
+    });
 }

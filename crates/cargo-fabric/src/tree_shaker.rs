@@ -2,9 +2,32 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use fabric_rs_core::compact_mappings::CompactMappings;
 use fabric_rs_core::index::SdkIndex;
-use fabric_rs_core::metadata::{extract_metadata_from_bytes, ExtractedBinaryMetadata};
+use fabric_rs_core::metadata::{
+    extract_metadata_from_bytes, ExtractedBinaryMetadata, FLR_PROTOCOL_VERSION,
+};
 use fabric_rs_core::tiny::TinyMappings;
 use object::{Object, ObjectSection};
+
+/// Validates binary `SdkMeta` protocol and SDK version against `cargo-fabric`.
+/// Returns an `Err` on incompatible protocol major mismatch, or `Ok(Some(warning))` on semver drift.
+pub fn validate_sdk_metadata(
+    meta: &ExtractedBinaryMetadata,
+    expected_cli_version: &str,
+) -> Result<Option<String>, String> {
+    if let Some(proto) = meta.protocol_version
+        && proto != FLR_PROTOCOL_VERSION {
+            return Err(format!(
+                "Incompatible FLR binary metadata protocol v{proto} (cargo-fabric {expected_cli_version} expects protocol v{FLR_PROTOCOL_VERSION}). Update `fabric-rs-sdk` and `cargo-fabric` to matching versions."
+            ));
+        }
+    if let Some(ref sdk_ver) = meta.sdk_version
+        && sdk_ver != expected_cli_version {
+            return Ok(Some(format!(
+                "Mod was compiled against `fabric-rs-sdk {sdk_ver}`, whereas `cargo-fabric` is `{expected_cli_version}`."
+            )));
+        }
+    Ok(None)
+}
 
 /// Extracts `FLRMET02` records from ELF/PE/Mach-O metadata sections (`.flr_meta` / `.flrmeta` / `__flr_meta`),
 /// falling back to a full binary scan if sections were merged.
@@ -12,13 +35,11 @@ pub fn extract_metadata_from_binary(binary_bytes: &[u8]) -> ExtractedBinaryMetad
     if let Ok(obj) = object::File::parse(binary_bytes) {
         let mut combined = Vec::new();
         for section in obj.sections() {
-            if let Ok(name) = section.name() {
-                if name == ".flr_meta" || name == ".flrmeta" || name == "__flr_meta" {
-                    if let Ok(data) = section.data() {
+            if let Ok(name) = section.name()
+                && (name == ".flr_meta" || name == ".flrmeta" || name == "__flr_meta")
+                    && let Ok(data) = section.data() {
                         combined.extend_from_slice(data);
                     }
-                }
-            }
         }
         if !combined.is_empty() {
             let meta = extract_metadata_from_bytes(&combined);
@@ -181,11 +202,10 @@ fn expand_hierarchy_closure(seeds: &HashSet<String>, sdk_index: &SdkIndex) -> Ha
                     queue.push_back(name.to_string());
                 }
             }
-            if let Some(ref sup) = cls.super_name {
-                if closed.insert(sup.clone()) {
+            if let Some(ref sup) = cls.super_name
+                && closed.insert(sup.clone()) {
                     queue.push_back(sup.clone());
                 }
-            }
             for iface in &cls.interfaces {
                 if closed.insert(iface.clone()) {
                     queue.push_back(iface.clone());
@@ -238,14 +258,13 @@ pub fn build_tree_shaken_mappings_bin(
             matched_seeds.insert(named.clone());
             matched_seeds.insert(inter.clone());
         }
-        if let Some((outer, inner)) = named.split_once('$') {
-            if !inner.chars().all(|ch| ch.is_ascii_digit())
+        if let Some((outer, inner)) = named.split_once('$')
+            && !inner.chars().all(|ch| ch.is_ascii_digit())
                 && (matched_seeds.contains(outer) || extra_roots.contains(outer))
             {
                 matched_seeds.insert(named.clone());
                 matched_seeds.insert(inter.clone());
             }
-        }
     }
 
     let keep_set = if let Some(idx) = sdk_index {
@@ -385,5 +404,32 @@ mod tests {
                 .map(String::as_str),
             Some("field_8013")
         );
+    }
+
+    #[test]
+    fn validates_sdk_protocol_and_version_mismatch() {
+        let ok_meta = ExtractedBinaryMetadata {
+            protocol_version: Some(FLR_PROTOCOL_VERSION),
+            sdk_version: Some("0.3.0".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(validate_sdk_metadata(&ok_meta, "0.3.0").unwrap(), None);
+
+        let drift_meta = ExtractedBinaryMetadata {
+            protocol_version: Some(FLR_PROTOCOL_VERSION),
+            sdk_version: Some("0.2.4".to_string()),
+            ..Default::default()
+        };
+        assert!(validate_sdk_metadata(&drift_meta, "0.3.0")
+            .unwrap()
+            .unwrap()
+            .contains("0.2.4"));
+
+        let bad_proto = ExtractedBinaryMetadata {
+            protocol_version: Some(FLR_PROTOCOL_VERSION + 1),
+            sdk_version: Some("0.9.0".to_string()),
+            ..Default::default()
+        };
+        assert!(validate_sdk_metadata(&bad_proto, "0.3.0").is_err());
     }
 }

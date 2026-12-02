@@ -32,6 +32,8 @@ pub mod registry;
 pub mod server;
 /// Coordinates, directions, axes, block states, item stacks, levels, fluids, and voxel shapes.
 pub mod world;
+/// Worldgen biome selectors and feature/spawn modifications.
+pub mod worldgen;
 
 pub use base::{
     box_bool, box_float, box_int, box_long, unbox_bool, unbox_double, unbox_float, unbox_int,
@@ -41,8 +43,9 @@ pub use block_entity::{
     BlockEntityHelpers, FabricBlockEntityTypeBuilder, ValueInput, ValueOutput,
 };
 pub use client::{
-    BakedQuadSpec, BlockColorRegistry, BlockEntityRendererRegistry, ItemTooltipCallback, KeyMapping,
-    MinecraftClient, ModelLoadingPluginHelper, PoseStack, RenderHelpers, SpriteInfo,
+    BakedQuadSpec, BlockColorRegistry, BlockEntityRendererRegistry, EntityRendererRegistry,
+    ItemTooltipCallback, KeyMapping, MinecraftClient, ModelLoadingPluginHelper, PoseStack,
+    RenderHelpers, SpriteInfo,
 };
 pub use command::{
     argument, block_pos, bool_arg, double_arg, entity_arg, float_arg, greedy_string,
@@ -51,16 +54,20 @@ pub use command::{
     CommandRegistrationCallback, CommandSelection, CommandSourceStack,
 };
 pub use data::{
-    AttachmentRegistry, AttachmentType, FluidStorage, ItemStorage, LootTableEvents, Permissions,
-    ResourceLoader,
+    AttachmentRegistry, AttachmentType, BlockApiLookup, FluidStorage, ItemStorage,
+    LootTableEvents, LootTableModifyContext, PackType, Permissions, ResourceLoader, Storage,
+    StorageView,
 };
-pub use entity::{Entity, EntityAttributeRegistry, EntityType, LivingEntity, Player, ServerPlayer};
+pub use entity::{
+    Entity, EntityAttributeRegistry, EntityType, EntityTypeBuilder, Goal, GoalSelector,
+    LivingEntity, Mob, MobCategory, PathfinderMob, Player, ServerPlayer,
+};
 pub use event::{
     AttackBlockCallback, AttackEntityCallback, ClientLifecycleEvents, ClientTickEvents,
     CommonLifecycleEvents, PlayerBlockBreakEvents, ServerBlockEntityEvents, ServerChunkEvents,
     ServerEntityEvents, ServerLifecycleEvents, ServerTickEvents,
 };
-pub use gui::{AbstractContainerMenu, ExtendedMenuType, MenuProvider, Screen, ScreenEvents};
+pub use gui::{AbstractContainerMenu, ExtendedMenuType, MenuProvider, Screen, ScreenEvents, Slot};
 pub use item_group::{CreativeModeTabEvents, CreativeTabs, FabricCreativeModeTab};
 pub use nbt::{CompoundTag, ListTag};
 pub use network::{
@@ -69,11 +76,13 @@ pub use network::{
 };
 pub use registry::{
     get_vanilla_item, Block, BlockEntity, BlockEntityType, BlockItem, BlockProperties,
-    BuiltInRegistries, Item, ItemProperties, Rarity, Registry, SoundEvent,
+    BuiltInRegistries, Enchantment, Item, ItemProperties, MobEffect, MobEffectInstance, Potion,
+    Rarity, RecipeSerializer, RecipeType, Registry, SoundEvent,
 };
 pub use server::MinecraftServer;
 pub use world::{
     Axis, BlockHitResult, BlockPlaceContext, BlockPos, BlockState, BlockStateProperties, Direction,
-    FluidState, InteractionHand, InteractionResult, ItemEntity, ItemStack, Level, ServerLevel,
-    StateDefinitionBuilder, UseOnContext, VoxelShape,
+    FluidState, InteractionHand, InteractionResult, ItemEntity, ItemStack, Level, ParticleTypes,
+    ServerLevel, SimpleParticleType, StateDefinitionBuilder, UseOnContext, VoxelShape,
 };
+pub use worldgen::{BiomeModifications, BiomeSelector, DecorationStep};

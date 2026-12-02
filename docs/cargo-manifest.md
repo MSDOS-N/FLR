@@ -19,7 +19,7 @@ authors = ["YourName"]
 crate-type = ["cdylib"]
 
 [dependencies]
-fabric-rs-sdk = "0.2"
+fabric-rs-sdk = "0.3"
 
 [package.metadata.fabric]
 id = "example_mod"
@@ -45,7 +45,7 @@ fabric_api = "0.167.0+26.3"
 [package.metadata.fabric.build]
 targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"]
 strict_targets = false
-source_fallback = "self-contained"
+source_fallback = "none"
 ```
 
 > **Required `[lib]` setting:** Always declare `crate-type = ["cdylib"]` so Cargo compiles a dynamic shared library (`.so`, `.dll`, or `.dylib`) instead of only an `.rlib`.
@@ -105,8 +105,8 @@ Controls compilation targets, Java bytecode version, JAR path, and embedded sour
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `targets` | `Vec<String>` | 5 common triples (below) | Target triples used when `--fat-jar` is passed |
-| `strict_targets` | `bool` | `false` | If `true`, fail build if any foreign cross-toolchain is missing |
-| `source_fallback` | `SourceFallbackMode` | `"self-contained"` | `"self-contained"`, `"thin"`, or `"none"` |
+| `strict_targets` | `bool` | `false` | If `true`, fail build if any foreign cross-toolchain is missing (non-strict `--fat-jar` prints a `[WARNING]` summary of skipped targets) |
+| `source_fallback` | `SourceFallbackMode` | `"none"` | `"none"`, `"thin"`, or `"self-contained"` |
 | `java_version` | `Option<u16>` | Inferred from `mc_version` | Classfile target Java version (`8`, `16`, `17`, `21`) |
 | `output_jar` | `Option<String>` | `target/fabric/<clean_id>-<ver>.jar` | Custom JAR output path (relative to `Cargo.toml` or absolute) |
 | `vendor_sources` | `bool` | `false` | Reserved source vendoring toggle |
@@ -114,7 +114,9 @@ Controls compilation targets, Java bytecode version, JAR path, and embedded sour
 Default `--fat-jar` target list (`BuildConfig::default()`):
 - `x86_64-unknown-linux-gnu`
 - `aarch64-unknown-linux-gnu`
+- `riscv64gc-unknown-linux-gnu`
 - `x86_64-pc-windows-gnu`
+- `aarch64-pc-windows-msvc`
 - `x86_64-apple-darwin`
 - `aarch64-apple-darwin`
 

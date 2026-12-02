@@ -47,7 +47,7 @@ flowchart LR
     end
 ```
 
-Every mod runs inside an isolated JVM package (`dev/fabricrs/mod_<clean_id>/`), so multiple FLR v2 mods never collide on loaders, bridges, mixins, or custom subclasses. If a player's platform binary isn't bundled in the JAR and `source_fallback` is enabled, `FlrRuntimeLoader` extracts `/META-INF/flr-src/`, invokes local `cargo build --release`, caches the compiled library under `.fabric-rs/cache/<mod_id>/<hash>/`, and loads it transparently.
+Every mod runs inside an isolated JVM package (`dev/fabricrs/mod_<clean_id>/`), so multiple FLR v2 mods never collide on loaders, bridges, mixins, or custom subclasses. By default (`source_fallback = "none"`), JARs bundle precompiled natives via `--fat-jar` for a tiny player-facing package; optional `"thin"` or `"self-contained"` modes enable `FlrRuntimeLoader` to unpack `/META-INF/flr-src/`, invoke local `cargo build --release`, cache the compiled library under `.fabric-rs/cache/<mod_id>/<hash>/`, and load it transparently.
 
 ---
 
@@ -75,7 +75,7 @@ Every mod runs inside an isolated JVM package (`dev/fabricrs/mod_<clean_id>/`), 
 | [`crates/fabric-rs-codegen`](crates/fabric-rs-codegen) | [`fabric-rs-codegen`](https://crates.io/crates/fabric-rs-codegen) | `fabric_rs_codegen` | Pure-Rust JVM `.class` writer (`StackMapTable`), JAR SDK indexer, Rust emitter, and bytecode generators |
 | [`crates/fabric-rs-core`](crates/fabric-rs-core) | [`fabric-rs-core`](https://crates.io/crates/fabric-rs-core) | `fabric_rs_core` | Descriptors, Tiny v1/v2 & Mojmap parsers, Access Widener remapper, manifest schema, and `FLRMET02` metadata |
 
-> **Package vs. Library Name Note:** Because the name `fabric-rs` was already taken on `crates.io` by an unrelated project, the SDK crate is published as **`fabric-rs-sdk`** with `[lib] name = "fabric_rs"`. Add `fabric-rs-sdk = "0.2"` in `Cargo.toml` and write `use fabric_rs::prelude::*;` in Rust.
+> **Package vs. Library Name Note:** Because the name `fabric-rs` was already taken on `crates.io` by an unrelated project, the SDK crate is published as **`fabric-rs-sdk`** with `[lib] name = "fabric_rs"`. Add `fabric-rs-sdk = "0.3"` in `Cargo.toml` and write `use fabric_rs::prelude::*;` in Rust.
 
 ---
 
@@ -118,7 +118,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-fabric-rs-sdk = "0.2"
+fabric-rs-sdk = "0.3"
 
 [package.metadata.fabric]
 id = "my_mod"
@@ -129,7 +129,7 @@ environment = "*"
 mc_version = "26.3"
 
 [package.metadata.fabric.build]
-source_fallback = "self-contained"
+source_fallback = "none"
 ```
 
 ### 3. Write Rust Mod Logic (`src/lib.rs`)
@@ -222,11 +222,12 @@ cargo fabric deploy --server /path/to/fabric-server --prism 26.3
 
 | Guide | Topics Covered |
 | :--- | :--- |
-| [Getting Started](docs/getting-started.md) | Prerequisites, CLI commands (`new`, `sync`, `build`, `deploy`, `inspect`, `bindings`), and `showcase-mod` walkthrough |
+| [Getting Started](docs/getting-started.md) | Prerequisites, CLI commands (`new`, `sync`, `build`, `watch`, `deploy`, `inspect`, `bindings`), and `showcase-mod` walkthrough |
 | [Cargo Manifest Reference](docs/cargo-manifest.md) | Complete `[package.metadata.fabric]` schema, toolchain discovery, targets, Java version inference, and `fabric.mod.json` mapping |
 | [Modding API Guide](docs/modding-api.md) | `JvmContext`, `GlobalObject`, entrypoints, registries, world/blocks/items/NBT, Brigadier commands, events, networking, data & client APIs |
-| [Mixins, Subclasses & `bind_class!`](docs/mixins-and-subclasses.md) | Writing Mixins, overriding JVM classes cleanly, Access Wideners, and generating bindings from `.flridx` |
-| [Cross-Compilation & Fallback](docs/cross-compilation.md) | Universal fat JARs, `cargo-xwin` static CRT for Windows x86-64, `cargo-zigbuild`, `cross`, and runtime `source_fallback` |
+| [Mixins, Subclasses & `bind_class!`](docs/mixins-and-subclasses.md) | Writing Mixins, typed hooks, compile-time `.flridx` validation, overriding JVM classes cleanly, Access Wideners, and `bind_class!` |
+| [Cross-Compilation & Fallback](docs/cross-compilation.md) | Universal fat JARs, `cargo-xwin` static CRT for Windows MSVC, `cargo-zigbuild`, `riscv64`, `cross`, and runtime `source_fallback` |
+| [Version Compatibility Matrix](docs/compatibility-matrix.md) | MC `1.20.1–26.3+` & snapshot mapping, `RenderHelpers` support, safe JNI `Borrowed`, and diagnostic env vars |
 | [Architecture Internals](docs/architecture.md) | `FLRMET02` linker sections, pure-Rust `ClassWriter` + `StackMapTable`, `FLRMAP02` tree-shaken mappings, and loader isolation |
 | [Publishing Guide](docs/publishing.md) | `crates.io` dependency release order, verification checklist, and GitHub release hygiene |
 
